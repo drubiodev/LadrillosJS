@@ -397,6 +397,34 @@ const fixtures: {
       expected: "start|typed",
     },
     {
+      name: "two-way binding preserves an if branch",
+      source: `
+      <if condition="visible">
+        <input id="field" $bind="text" />
+      </if>
+      <span id="out">{text}</span>
+      <script>
+        let visible = true;
+        let text = "start";
+      </script>
+    `,
+      exercise: async (root) =>
+      {
+        const input = root.getElementById("field") as HTMLInputElement;
+        input.focus();
+        input.value = "typed";
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+        await settle();
+
+        const updated = root.getElementById("field") as HTMLInputElement;
+        const retainedFocus =
+          updated === input && root.activeElement === input;
+
+        return `${root.getElementById("out")!.textContent}|${retainedFocus}`;
+      },
+      expected: "typed|true",
+    },
+    {
       name: "ref accessed from a handler",
       source: `
       <input id="field" $ref="fieldEl" value="hello" />

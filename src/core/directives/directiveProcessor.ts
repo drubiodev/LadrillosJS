@@ -2769,6 +2769,8 @@ export function updateConditionals(
   }
 }
 
+const conditionalGroupIndexes = new WeakMap<ConditionalDescriptor[], number>();
+
 /**
  * Updates a single conditional group.
  */
@@ -2781,18 +2783,11 @@ function updateConditionalGroup(
   ) => unknown,
 ): void
 {
-  // Remove all currently visible elements
-  for (const desc of group)
-  {
-    if (desc.element.parentNode)
-    {
-      desc.element.remove();
-    }
-  }
+  let nextIndex = -1;
 
-  // Find the first matching condition
-  for (const desc of group)
+  for (let index = 0; index < group.length; index++)
   {
+    const desc = group[index];
     let shouldShow = false;
 
     if (desc.type === "else")
@@ -2806,13 +2801,51 @@ function updateConditionalGroup(
 
     if (shouldShow)
     {
-      // Insert this element after the placeholder
-      desc.placeholder.parentNode?.insertBefore(
-        desc.element,
-        desc.placeholder.nextSibling,
-      );
-      break; // Only show the first matching condition
+      nextIndex = index;
+      break;
     }
+  }
+
+  const previousIndex = conditionalGroupIndexes.get(group);
+  const previous = previousIndex === undefined
+    ? null
+    : group[previousIndex] ?? null;
+
+  // Keep the active branch mounted when its condition remains the winner.
+  // Replacing it on every reactive update destroys focus and event state for
+  // controls inside the branch, including inputs synchronized by $bind.
+  if (
+    nextIndex === previousIndex &&
+    (nextIndex < 0 || previous?.element.parentNode)
+  )
+  {
+    return;
+  }
+
+  if (previous?.element.parentNode)
+  {
+    previous.element.remove();
+  }
+  else
+  {
+    for (const desc of group)
+    {
+      if (desc.element.parentNode)
+      {
+        desc.element.remove();
+      }
+    }
+  }
+
+  conditionalGroupIndexes.set(group, nextIndex);
+
+  if (nextIndex >= 0)
+  {
+    const desc = group[nextIndex];
+    desc.placeholder.parentNode?.insertBefore(
+      desc.element,
+      desc.placeholder.nextSibling,
+    );
   }
 }
 

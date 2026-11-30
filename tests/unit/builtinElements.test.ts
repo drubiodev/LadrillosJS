@@ -78,6 +78,47 @@ describe("built-in elements: <if>/<else-if>/<else>", () => {
         const ifEl = host.querySelector("if") as HTMLElement;
         expect(ifEl.style.display).toBe("contents");
     });
+
+    it("preserves the active branch while its condition remains true", () => {
+        host.innerHTML = `
+            <if condition="visible">
+                <input aria-label="Name">
+            </if>
+        `;
+        const ctx = scanDirectives(host);
+        const evalFn = makeEval();
+
+        updateConditionals(ctx.conditionals, { visible: true }, evalFn);
+
+        const input = host.querySelector("input") as HTMLInputElement;
+        input.focus();
+        input.value = "Daniel";
+
+        updateConditionals(
+            ctx.conditionals,
+            { visible: true },
+            evalFn,
+        );
+
+        expect(host.querySelector("input")).toBe(input);
+        expect(document.activeElement).toBe(input);
+        expect(input.value).toBe("Daniel");
+    });
+
+    it("removes and restores a branch when its condition changes", () => {
+        host.innerHTML = `<if condition="visible"><button>Open</button></if>`;
+        const ctx = scanDirectives(host);
+        const evalFn = makeEval();
+
+        updateConditionals(ctx.conditionals, { visible: true }, evalFn);
+        const button = host.querySelector("button");
+
+        updateConditionals(ctx.conditionals, { visible: false }, evalFn);
+        expect(host.querySelector("button")).toBeNull();
+
+        updateConditionals(ctx.conditionals, { visible: true }, evalFn);
+        expect(host.querySelector("button")).toBe(button);
+    });
 });
 
 describe("built-in elements: <show>", () => {
