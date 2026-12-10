@@ -32,6 +32,11 @@ import
 } from "../helpers/frameworkHelpers";
 import { eventBusHelperNames, createEventBusHelpers } from "../events/eventBus";
 import { getPendingLazyContent } from "../builtins/lazyElement";
+import
+{
+  isPureAttributeBinding,
+  setBoundAttribute,
+} from "../html/attributeBinding";
 
 /**
  * Gets the actual HTMLElement from either a direct element or a ShadowRoot.
@@ -1506,93 +1511,6 @@ function createContextEvaluator(
 }
 
 /**
- * Returns true for values that cannot survive a trip through a DOM attribute
- * (which can only hold strings): arrays, objects and functions.
- */
-function isNonPrimitive(value: unknown): boolean
-{
-  return value !== null && (typeof value === "object" || typeof value === "function");
-}
-
-/**
- * Detects a "pure" attribute binding where the entire attribute value is a
- * single {expression} with no surrounding literal text (e.g. items={items},
- * but NOT alt="{name} logo"). These are the only bindings eligible to be
- * passed as a typed DOM property instead of a stringified attribute.
- */
-function isPureAttributeBinding(descriptor: BindingDescriptor): boolean
-{
-  if (!descriptor.isAttribute || !descriptor.attributeName) return false;
-  if (descriptor.bindings.length !== 1) return false;
-  const trimmed = descriptor.original.trim();
-  if (!/^\{[\s\S]*\}$/.test(trimmed)) return false;
-  return trimmed.slice(1, -1).trim() === descriptor.bindings[0].raw.trim();
-}
-
-/**
- * HTML boolean attributes: their presence (not their value) is what matters.
- * `<button disabled>` and `<button disabled="false">` are BOTH disabled, so a
- * binding like disabled="{isDisabled}" must ADD or REMOVE the attribute rather
- * than stringify the boolean. Mirrors how Vue/Lit treat boolean attributes.
- */
-const BOOLEAN_ATTRIBUTES = new Set([
-  "disabled",
-  "checked",
-  "readonly",
-  "required",
-  "selected",
-  "hidden",
-  "multiple",
-  "autofocus",
-  "open",
-  "novalidate",
-  "formnovalidate",
-  "inert",
-  "reversed",
-  "loop",
-  "muted",
-  "controls",
-  "autoplay",
-  "playsinline",
-  "default",
-  "ismap",
-  "allowfullscreen",
-]);
-
-/**
- * Sets a primitive (string/number/boolean) value onto a single-binding
- * attribute, applying two web-standard conventions:
- *
- *   1. Boolean attributes (disabled, checked, …) toggle presence: truthy adds
- *      the attribute, falsy removes it.
- *   2. `null`/`undefined` removes the attribute entirely, so optional props
- *      (tooltip="{tooltip}", name="{name}") default to absent instead of "".
- *
- * Other primitives are stringified as before, preserving existing behavior.
- */
-function setPrimitiveAttribute(
-  element: Element,
-  name: string,
-  value: unknown,
-): void
-{
-  if (BOOLEAN_ATTRIBUTES.has(name))
-  {
-    if (value) element.setAttribute(name, "");
-    else element.removeAttribute(name);
-    return;
-  }
-
-  if (value === null || value === undefined)
-  {
-    element.removeAttribute(name);
-    return;
-  }
-
-  element.setAttribute(name, String(value));
-}
-
-/**
  * Updates a single binding with new state values.
  * Called by the reactive system when a dependency changes.
  */
@@ -1615,33 +1533,28 @@ function updateSingleBinding(
 
     if (element)
     {
-      if (isNonPrimitive(evaluated))
-      {
-        // Remove the stringy attribute first so a null attributeChangedCallback
-        // can't clobber the typed value we set on the next line.
-        if (element.hasAttribute?.(descriptor.attributeName!))
+      setBoundAttribute(
+        element,
+        descriptor.attributeName!,
+        evaluated,
         {
-          element.removeAttribute(descriptor.attributeName!);
-        }
-        (element as any)[descriptor.attributeName!] = evaluated;
-      } else
-      {
-        setPrimitiveAttribute(
-          element,
-          descriptor.attributeName!,
-          evaluated,
-        );
-      }
+          pureBinding: true,
+          template: descriptor.original,
+          values: [evaluated],
+        },
+      );
     }
     return;
   }
 
   let result = descriptor.original;
+  const values: unknown[] = [];
 
   // Evaluate and replace each {expression} in the text
   for (const binding of descriptor.bindings)
   {
     const evaluated = evaluateExpression(binding.raw, state);
+    values.push(evaluated);
     const stringValue = String(evaluated ?? "");
     result = result.replace(`{${binding.raw}}`, stringValue);
   }
@@ -1653,7 +1566,10 @@ function updateSingleBinding(
       (descriptor as any).element ?? descriptor.node.parentElement;
     if (element)
     {
-      element.setAttribute(descriptor.attributeName, result);
+      setBoundAttribute(element, descriptor.attributeName, result, {
+        template: descriptor.original,
+        values,
+      });
     }
   } else
   {

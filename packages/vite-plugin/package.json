@@ -1,6 +1,6 @@
 {
     "name": "@ladrillosjs/vite-plugin",
-    "version": "0.1.2",
+    "version": "0.2.0",
     "description": "Precompiles LadrillosJS components at build time so the page never needs script-src 'unsafe-eval'.",
     "type": "module",
     "main": "./dist/index.js",
@@ -35,11 +35,11 @@
         "vite": "^5.0.0 || ^6.0.0 || ^7.0.0 || ^8.0.0"
     },
     "dependencies": {
-        "happy-dom": "^20.0.0",
+        "happy-dom": "^21.0.4",
         "magic-string": "^0.30.21"
     },
     "engines": {
-        "node": ">=18"
+        "node": ">=20"
     },
     "keywords": [
         "vite-plugin",

@@ -9,6 +9,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { resolve, join } from "node:path";
 import { build, type Rollup } from "vite";
 import ladrillos from "../../packages/vite-plugin/src/index";
@@ -343,5 +344,146 @@ describe("@ladrillosjs/vite-plugin", () =>
         );
 
         expect(result).toBeNull();
+    });
+
+    it("does not expose path-bearing virtual artifact IDs", async () =>
+    {
+        const plugin = ladrillos();
+        (plugin.configResolved as (config: unknown) => void).call(
+            {},
+            { root, publicDir: join(root, "public"), command: "build" }
+        );
+        const id =
+            "\0ladrillos-artifact:" +
+            `${encodeURIComponent(join(root, "outside-secret.txt"))}?tag=my-button`;
+
+        const resolveId = plugin.resolveId as (id: string) => string | null;
+        const load = plugin.load as (
+            this: unknown,
+            id: string
+        ) => Promise<unknown>;
+
+        expect(resolveId(id)).toBeNull();
+        await expect(load.call({}, id)).resolves.toBeNull();
+    });
+
+    it("limits non-external local scripts to the component directory", async () =>
+    {
+        write(
+            "components/local-script.html",
+            `<div>{message}</div><script src="./local-script.js"></script>`
+        );
+        write("components/local-script.js", `let message = "local resource";`);
+        write(
+            "local-script-entry.js",
+            `import { registerComponent } from "ladrillosjs";
+       registerComponent("local-script", "./components/local-script.html");`
+        );
+
+        const { all } = await bundle("local-script-entry.js");
+        expect(all).toContain("local resource");
+
+        write("outside-script.js", `let secret = "outside component directory";`);
+        write(
+            "components/escaping-script.html",
+            `<div>escape</div><script src="../outside-script.js"></script>`
+        );
+        write(
+            "escaping-entry.js",
+            `import { registerComponent } from "ladrillosjs";
+       registerComponent("escaping-script", "./components/escaping-script.html");`
+        );
+
+        await expect(
+            bundle("escaping-entry.js", { strict: true })
+        ).rejects.toThrow(/outside its component directory/);
+    });
+
+    it("blocks build-time network script requests", async () =>
+    {
+        let requests = 0;
+        const server = createServer((_request, response) =>
+        {
+            requests++;
+            response.end(`let secret = "from internal network";`);
+        });
+        await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+        const address = server.address();
+        if (!address || typeof address === "string")
+        {
+            server.close();
+            throw new Error("Test server did not bind to a TCP port.");
+        }
+        const url = `http://127.0.0.1:${address.port}/component.js`;
+
+        try
+        {
+            write(
+                "components/network-script.html",
+                `<div>network</div><script src="${url}"></script>`
+            );
+            write(
+                "network-script-entry.js",
+                `import { registerComponent } from "ladrillosjs";
+           registerComponent("network-script", "./components/network-script.html");`
+            );
+
+            await expect(
+                bundle("network-script-entry.js", { strict: true })
+            ).rejects.toThrow(/Blocked network resource/);
+            expect(requests).toBe(0);
+        }
+        finally
+        {
+            await new Promise<void>((done, reject) =>
+                server.close((error) => error ? reject(error) : done())
+            );
+        }
+    });
+
+    it("does not let parsed iframes or stylesheets make network requests", async () =>
+    {
+        let requests = 0;
+        const server = createServer((_request, response) =>
+        {
+            requests++;
+            response.end("ok");
+        });
+        await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
+        const address = server.address();
+        if (!address || typeof address === "string")
+        {
+            server.close();
+            throw new Error("Test server did not bind to a TCP port.");
+        }
+        const url = `http://127.0.0.1:${address.port}`;
+
+        try
+        {
+            write(
+                "components/passive-resources.html",
+                `<link rel="stylesheet" href="${url}/style.css">
+                 <iframe src="${url}/frame"></iframe>
+                 <div>passive resources</div>`
+            );
+            write(
+                "passive-resources-entry.js",
+                `import { registerComponent } from "ladrillosjs";
+           registerComponent(
+             "passive-resources",
+             "./components/passive-resources.html"
+           );`
+            );
+
+            await bundle("passive-resources-entry.js");
+            await new Promise((done) => setTimeout(done, 25));
+            expect(requests).toBe(0);
+        }
+        finally
+        {
+            await new Promise<void>((done, reject) =>
+                server.close((error) => error ? reject(error) : done())
+            );
+        }
     });
 });

@@ -57,6 +57,7 @@ import
 } from "../diff/listDiff";
 import type { BoundEvaluator, DirectiveEvaluator } from "../js/scriptParser";
 import { warn, error } from "../../utils/devWarnings";
+import { setBoundAttribute } from "../html/attributeBinding";
 
 // ============================================================================
 // Types
@@ -1210,18 +1211,32 @@ function parseBindingTemplate(template: string): ParsedBinding
   return parsed;
 }
 
+function renderBindingTemplate(parsed: ParsedBinding): string
+{
+  let template = parsed.statics[0];
+  for (let i = 0; i < parsed.exprs.length; i++)
+  {
+    template += `{${parsed.exprs[i]}}${parsed.statics[i + 1]}`;
+  }
+  return template;
+}
+
 /**
  * Per-element cache of everything the update path needs to touch: text
- * nodes and attributes carrying a `__originalTemplate` (with the template
- * pre-parsed into segments), and the comment placeholders of nested <if>
- * chains. Collected with TreeWalkers once, then reused on every
- * subsequent update — the subtree structure of a reused loop element only
- * changes when a conditional branch swaps, and that invalidates the cache
- * below.
+ * nodes carrying a `__originalTemplate` (with the template pre-parsed into
+ * segments), attribute metadata stored per element, and the comment
+ * placeholders of nested <if> chains. Collected with TreeWalkers once, then
+ * reused on every subsequent update — the subtree structure of a reused loop
+ * element only changes when a conditional branch swaps, and that invalidates
+ * the cache below.
  */
 type LoopBindingCache = {
   texts: { node: Text; parsed: ParsedBinding }[];
-  attrs: { attr: Attr; parsed: ParsedBinding }[];
+  attrs: {
+    element: Element;
+    name: string;
+    parsed: ParsedBinding;
+  }[];
   conds: Comment[];
   binds: LoopBindEntry[];
 };
@@ -1234,6 +1249,25 @@ type LoopBindEntry = {
 };
 
 const BINDING_CACHE = "__ladrillosBindingCache" as const;
+const BOUND_ATTRIBUTE_META = "__ladrillosBoundAttributes" as const;
+
+function rememberBoundAttribute(
+  element: Element,
+  name: string,
+  parsed: ParsedBinding,
+): LoopBindingCache["attrs"][number]
+{
+  let attributes = (element as any)[BOUND_ATTRIBUTE_META] as
+    | Map<string, ParsedBinding>
+    | undefined;
+  if (!attributes)
+  {
+    attributes = new Map();
+    (element as any)[BOUND_ATTRIBUTE_META] = attributes;
+  }
+  attributes.set(name, parsed);
+  return { element, name, parsed };
+}
 
 /**
  * Per-element key holding the small context its event handlers close over
@@ -1315,13 +1349,14 @@ function collectBindingCache(element: Element): LoopBindingCache
     const bindEntry = (el as any)[LOOP_BIND_META] as LoopBindEntry | undefined;
     if (bindEntry) binds.push(bindEntry);
 
-    const list = el.attributes;
-    for (let i = 0; i < list.length; i++)
+    const boundAttributes = (el as any)[BOUND_ATTRIBUTE_META] as
+      | Map<string, ParsedBinding>
+      | undefined;
+    if (boundAttributes)
     {
-      const template = (list[i] as any).__originalTemplate;
-      if (template)
+      for (const [name, parsed] of boundAttributes)
       {
-        attrs.push({ attr: list[i], parsed: parseBindingTemplate(template) });
+        attrs.push({ element: el, name, parsed });
       }
     }
   };
@@ -1804,23 +1839,26 @@ function applyCreationPlan(
   {
     const { path, name, parsed } = plan.attrs[a];
     const el = resolve(path) as Element;
-    const attr = el.getAttributeNode(name)!;
-    (attr as any).__originalTemplate = attr.value;
     const { statics, exprs } = parsed;
     const fns = canInvoke ? compiledFnsFor(parsed, evalOne) : null;
     let next = statics[0];
+    const values: unknown[] = [];
     for (let j = 0; j < exprs.length; j++)
     {
       const fn = fns !== null ? fns[j] : null;
       const result =
         fn !== null ? evalOne.invoke!(fn, exprs[j]) : evalOne(exprs[j]);
+      values.push(result);
       next +=
         (result !== null && typeof result === "object"
           ? JSON.stringify(result)
           : String(result ?? "")) + statics[j + 1];
     }
-    attr.value = next;
-    cacheAttrs[a] = { attr, parsed };
+    cacheAttrs[a] = rememberBoundAttribute(el, name, parsed);
+    setBoundAttribute(el, name, next, {
+      template: renderBindingTemplate(parsed),
+      values,
+    });
   }
 
   // After the attributes: a bound radio/select reads its own interpolated
@@ -1961,21 +1999,29 @@ function updateElementBindings(
   const attrs = cache.attrs;
   for (let i = 0; i < attrs.length; i++)
   {
-    const { attr, parsed } = attrs[i];
+    const { element: el, name, parsed } = attrs[i];
     const { statics, exprs } = parsed;
     const fns = canInvoke ? compiledFnsFor(parsed, evalOne) : null;
     let next = statics[0];
+    const values: unknown[] = [];
     for (let j = 0; j < exprs.length; j++)
     {
       const fn = fns !== null ? fns[j] : null;
       const result =
         fn !== null ? evalOne.invoke!(fn, exprs[j]) : evalOne(exprs[j]);
+      values.push(result);
       next +=
         (result !== null && typeof result === "object"
           ? JSON.stringify(result)
           : String(result ?? "")) + statics[j + 1];
     }
-    if (attr.value !== next) attr.value = next;
+    if (el.getAttribute(name) !== next)
+    {
+      setBoundAttribute(el, name, next, {
+        template: renderBindingTemplate(parsed),
+        values,
+      });
+    }
   }
 
   const binds = cache.binds;
@@ -2305,14 +2351,15 @@ function processElementBindings(
 
       if (attr.value.includes("{"))
       {
-        // Store original template for keyed diffing reuse
-        const parsed = parseBindingTemplate(attr.value);
-        (attr as any).__originalTemplate = attr.value;
+        const template = attr.value;
+        const parsed = parseBindingTemplate(template);
         const fns = canInvoke ? compiledFnsFor(parsed, evalOne) : null;
         let next = parsed.statics[0];
+        const values: unknown[] = [];
         for (let j = 0; j < parsed.exprs.length; j++)
         {
           const result = evalSegment(fns, parsed.exprs, j);
+          values.push(result);
           // Serialize objects/arrays to JSON so child components can parse
           // them. This allows email="{item}" to pass the actual object, not
           // "[object Object]".
@@ -2321,8 +2368,11 @@ function processElementBindings(
               ? JSON.stringify(result)
               : String(result ?? "")) + parsed.statics[j + 1];
         }
-        attr.value = next;
-        boundAttrs.push({ attr, parsed });
+        boundAttrs.push(rememberBoundAttribute(el, attr.name, parsed));
+        setBoundAttribute(el, attr.name, next, {
+          template,
+          values,
+        });
       }
     }
 

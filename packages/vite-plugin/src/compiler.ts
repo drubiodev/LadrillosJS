@@ -28,35 +28,6 @@ const NEEDED = [
 
 let loading: Promise<Compiler> | undefined;
 
-/**
- * The parser fetches a component's external scripts, anchored against the
- * component URL — which here is a `file:` URL that Node's fetch refuses.
- */
-function installFileFetch(): void
-{
-    const original = globalThis.fetch;
-
-    globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) =>
-    {
-        const url =
-            typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-
-        if (!url.startsWith("file:")) return original(input, init);
-
-        const { readFile } = await import("node:fs/promises");
-        const { fileURLToPath } = await import("node:url");
-
-        try
-        {
-            return new Response(await readFile(fileURLToPath(url), "utf8"), { status: 200 });
-        }
-        catch
-        {
-            return new Response(null, { status: 404 });
-        }
-    };
-}
-
 async function installDOM(): Promise<void>
 {
     if (typeof (globalThis as Record<string, unknown>)["DOMParser"] !== "undefined") return;
@@ -74,7 +45,41 @@ async function installDOM(): Promise<void>
         );
     }
 
-    const window = new happyDom.Window({ url: "http://localhost/" });
+    const window = new happyDom.Window({
+        url: "http://localhost/",
+        settings: {
+            disableJavaScriptFileLoading: true,
+            disableCSSFileLoading: true,
+            handleDisabledFileLoadingAsSuccess: true,
+            enableJavaScriptEvaluation: false,
+            // Iframe loading is patched to be disabled by default in Happy DOM,
+            // but enabling it behind a deny-all fetch interceptor keeps inert
+            // about:blank/srcdoc behavior working without allowing SSRF.
+            enableIframePageLoading: true,
+            fetch: {
+                interceptor: {
+                    beforeAsyncRequest: async () =>
+                        new happyDom.Response(null, {
+                            status: 403,
+                            statusText: "Component resource loading disabled",
+                        }),
+                    beforeSyncRequest: ({ request }) => ({
+                        status: 403,
+                        statusText: "Component resource loading disabled",
+                        ok: false,
+                        url: request.url,
+                        redirected: false,
+                        headers: new happyDom.Headers(),
+                        body: null,
+                    }),
+                },
+            },
+            navigation: {
+                disableMainFrameNavigation: true,
+                disableChildPageNavigation: true,
+            },
+        },
+    });
     const target = globalThis as Record<string, unknown>;
     const source = window as unknown as Record<string, unknown>;
 
@@ -93,7 +98,6 @@ export function loadCompiler(): Promise<Compiler>
     loading ??= (async () =>
     {
         await installDOM();
-        installFileFetch();
         const mod = await import("ladrillosjs/compiler");
         return { parseComponent: mod.parseComponent, emitComponent: mod.emitComponent };
     })();

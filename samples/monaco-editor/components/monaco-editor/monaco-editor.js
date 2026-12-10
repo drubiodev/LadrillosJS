@@ -115,7 +115,6 @@ async function init(host, refs)
     }));
     let activeIndex = 0;
     let rebuildTimer = 0;
-    let blobUrls = [];
 
     const editor = monaco.editor.create(refs.editorHost, {
         model: files[0].model,
@@ -139,14 +138,11 @@ async function init(host, refs)
     const build = () =>
     {
         showError(refs, "");
-        blobUrls.forEach(URL.revokeObjectURL);
-        blobUrls = files.map((f) =>
-            URL.createObjectURL(new Blob([f.model.getValue()], { type: "text/html" }))
-        );
-        // `#.html` makes the loader treat the blob as a direct .html source instead
-        // of trying the folder/index.html convention.
-        const regs = files.map((f, i) => ({ tag: f.tag, url: `${blobUrls[i]}#.html` }));
-        refs.frame.srcdoc = previewDocument(regs, runtime);
+        const sources = files.map((f) => ({
+            tag: f.tag,
+            code: f.model.getValue(),
+        }));
+        refs.frame.srcdoc = previewDocument(sources, runtime);
     };
 
     const selectFile = (i) =>
@@ -241,15 +237,25 @@ function dedent(text)
 
 /**
  * Builds the sandbox document: register every file as a component, then mount
- * the first one (the "root"). `allow-same-origin` is required so the frame can
- * fetch the parent-created blob URLs — the code being run is the author's own.
+ * the first one (the "root"). The sandbox creates and consumes its own Blob
+ * URLs so component code never needs parent-origin storage or DOM access.
  */
-function previewDocument(regs, runtime)
+function previewDocument(files, runtime)
 {
+    const inlineJson = (value) => JSON.stringify(value)
+        .replace(/</g, "\\u003c")
+        .replace(/\u2028/g, "\\u2028")
+        .replace(/\u2029/g, "\\u2029");
     const isIife = /\.iife\.js($|[?#])/.test(runtime);
     const loadRuntime = isIife
-        ? `window.ladrillosjs`
-        : `await import(${JSON.stringify(runtime)})`;
+        ? `await new Promise((resolve, reject) => {
+            const script = document.createElement("script");
+            script.src = runtime;
+            script.addEventListener("load", () => resolve(window.ladrillosjs), { once: true });
+            script.addEventListener("error", () => reject(new Error("Unable to load preview runtime")), { once: true });
+            document.head.appendChild(script);
+          })`
+        : `await import(${inlineJson(runtime)})`;
 
     return `<!DOCTYPE html>
 <html>
@@ -262,9 +268,9 @@ function previewDocument(regs, runtime)
   </head>
   <body>
     <div id="mount"></div>
-    ${isIife ? `<script src="${runtime}"><\/script>` : ""}
     <script type="module">
       const post = (message) => parent.postMessage({ __lme: "error", message }, "*");
+      const runtime = ${inlineJson(runtime)};
       const lib = ${loadRuntime};
 
       lib.configure?.({ onError: (err) => post(err?.message || String(err)) });
@@ -274,12 +280,19 @@ function previewDocument(regs, runtime)
       );
 
       try {
-        for (const f of ${JSON.stringify(regs)}) {
-          await lib.registerComponent(f.tag, f.url, true);
+        for (const f of ${inlineJson(files)}) {
+          const url = URL.createObjectURL(
+            new Blob([f.code], { type: "text/html" })
+          );
+          try {
+            await lib.registerComponent(f.tag, url + "#.html", true);
+          } finally {
+            URL.revokeObjectURL(url);
+          }
         }
         document
           .getElementById("mount")
-          .appendChild(document.createElement(${JSON.stringify(regs[0].tag)}));
+          .appendChild(document.createElement(${inlineJson(files[0].tag)}));
       } catch (e) {
         post(e?.message || String(e));
       }
@@ -293,7 +306,11 @@ function wirePreviewErrors(refs)
     window.addEventListener("message", (e) =>
     {
         if (e.source !== refs.frame.contentWindow) return;
-        if (e.data && e.data.__lme === "error" && e.data.message)
+        if (
+            e.data &&
+            e.data.__lme === "error" &&
+            typeof e.data.message === "string"
+        )
         {
             showError(refs, e.data.message);
         }

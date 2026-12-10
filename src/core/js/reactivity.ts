@@ -1,5 +1,10 @@
 import { BindingDescriptor } from "../../types";
 import { getCachedVariableRegex } from "../cache/expressionCache";
+import
+{
+  isPureAttributeBinding,
+  setBoundAttribute,
+} from "../html/attributeBinding";
 
 // ============================================================================
 // Types
@@ -697,12 +702,38 @@ export function createBindingUpdater(
 {
   return (descriptor: BindingDescriptor, state: Record<string, unknown>) =>
   {
+    if (isPureAttributeBinding(descriptor))
+    {
+      const element =
+        (descriptor as any).element ?? descriptor.node.parentElement;
+      if (element)
+      {
+        const evaluated = evaluateExpression(
+          descriptor.bindings[0].raw,
+          state,
+        );
+        setBoundAttribute(
+          element,
+          descriptor.attributeName!,
+          evaluated,
+          {
+            pureBinding: true,
+            template: descriptor.original,
+            values: [evaluated],
+          },
+        );
+      }
+      return;
+    }
+
     let result = descriptor.original;
+    const values: unknown[] = [];
 
     // Re-evaluate each {expression} in the binding
     for (const binding of descriptor.bindings)
     {
       const evaluated = evaluateExpression(binding.raw, state);
+      values.push(evaluated);
       const stringValue = String(evaluated ?? "");
       result = result.replace(`{${binding.raw}}`, stringValue);
     }
@@ -714,7 +745,10 @@ export function createBindingUpdater(
         (descriptor as any).element ?? descriptor.node.parentElement;
       if (element)
       {
-        element.setAttribute(descriptor.attributeName, result);
+        setBoundAttribute(element, descriptor.attributeName, result, {
+          template: descriptor.original,
+          values,
+        });
       }
     } else
     {

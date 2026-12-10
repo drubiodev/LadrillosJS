@@ -833,10 +833,20 @@ Practical guidance:
   build component files by concatenating user input into a template — that's
   equivalent to running arbitrary code from that source.
 - ✅ **Dynamic *data* is fine.** Rendering untrusted **data** — API responses,
-  user comments, list items — through bindings and `<for>` loops is safe: values
-  are set via `textContent`/`setAttribute` and passed to event handlers as
-  arguments, never executed as code. (Interpolating into `innerHTML` yourself, or
-  into a `<script>`/handler you assemble by hand, is not — same rule as above.)
+  user comments, list items — through bindings and `<for>` loops is safe when
+  it flows through ordinary text/attribute values. Text uses `textContent`,
+  URL attributes accept only safe schemes, and loop data is passed to handlers
+  as arguments rather than spliced into code. Data bindings never
+  re-materialize `on*` handler attributes. Dynamic style bindings support
+  authored declaration forms such as `style="color: {color}"`; values are
+  written one CSS property at a time, while declaration injection, URL-bearing
+  values, CSS variables, and custom properties from data are blocked. Dynamic
+  `srcdoc` and unsafe URL bindings are also blocked; do not substitute your own
+  `innerHTML`, `<script>`, CSS, or handler construction.
+- ✅ **Sanitize privileged output yourself.** If user-controlled data must
+  become markup, CSS, an iframe document, or a downloadable/data URL, sanitize
+  it for that exact output context and apply it through an explicit application
+  API. Do not expect generic attribute escaping to make those contexts safe.
 
 In short: untrusted **data** through LadrillosJS's bindings is safe; untrusted
 **templates/scripts** are not, because those *are* your application code.

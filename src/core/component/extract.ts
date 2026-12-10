@@ -58,6 +58,42 @@ const INJECTED_SCRIPT_ID_MARKERS = [
   "__bs_script__", // BrowserSync
 ];
 
+export interface ParseComponentOptions
+{
+  resolveStyleHrefs?: boolean;
+  /**
+   * Overrides runtime-style fetching for build tools. Errors from a supplied
+   * loader propagate, allowing callers to enforce a fail-closed resource
+   * policy instead of silently skipping blocked inputs.
+   */
+  loadResource?: (url: string) => Promise<string | null>;
+}
+
+async function loadResourceInBrowser(url: string): Promise<string | null>
+{
+  try
+  {
+    const response = await fetch(url);
+    if (!response.ok)
+    {
+      console.warn(
+        `[LadrillosJS] Could not load component resource "${url}" ` +
+        `(HTTP ${response.status}).`,
+      );
+      return null;
+    }
+    return response.text();
+  }
+  catch (error)
+  {
+    console.warn(
+      `[LadrillosJS] Could not load component resource "${url}".`,
+      error,
+    );
+    return null;
+  }
+}
+
 /**
  * Returns true when a `<script>` element was injected by a dev server /
  * live-reload tool rather than authored as part of the component.
@@ -260,10 +296,11 @@ export async function parseComponent(
   source: string,
   name: string,
   componentUrl?: string,
-  options?: { resolveStyleHrefs?: boolean }
+  options?: ParseComponentOptions,
 ): Promise<LadrillosComponent>
 {
   const doc = parseHTML(source);
+  const loadResource = options?.loadResource ?? loadResourceInBrowser;
 
   // get scripts
   const scriptEls = Array.from(doc.querySelectorAll("script"));
@@ -301,17 +338,10 @@ export async function parseComponent(
     viteProxyScripts.map(async (s) =>
     {
       const src = s.getAttribute("src") || "";
-      try
+      const content = await loadResource(src);
+      if (content !== null)
       {
-        const response = await fetch(src);
-        if (response.ok)
-        {
-          const content = await response.text();
-          return { content: content.trim(), type: "module" };
-        }
-      } catch (e)
-      {
-        // Silently fail - script will be skipped
+        return { content: content.trim(), type: "module" };
       }
       return null;
     })
@@ -379,27 +409,21 @@ export async function parseComponent(
   const fetchedInlineExternals = await Promise.all(
     inlineableExternals.map(async (s) =>
     {
-      try
+      let content = await loadResource(s.src);
+      if (content !== null)
       {
-        const response = await fetch(s.src);
-        if (response.ok)
+        content = content.trim();
+        if (content.length > 0)
         {
-          let content = (await response.text()).trim();
-          if (content.length > 0)
+          // For module scripts, rewrite relative imports against the
+          // ORIGINAL script URL so they still resolve correctly after
+          // the content is inlined into the component.
+          if (s.type === "module")
           {
-            // For module scripts, rewrite relative imports against the
-            // ORIGINAL script URL so they still resolve correctly after
-            // the content is inlined into the component.
-            if (s.type === "module")
-            {
-              content = rewriteImports(content, s.src);
-            }
-            return { content, type: s.type };
+            content = rewriteImports(content, s.src);
           }
+          return { content, type: s.type };
         }
-      } catch
-      {
-        // Silently fail - script will be skipped
       }
       return null;
     })

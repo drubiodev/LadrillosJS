@@ -11,7 +11,11 @@ export default defineConfig({
     // happy-dom fetch it for real, so the suite depends on the network.
     environmentOptions: {
       happyDOM: {
-        settings: { disableCSSFileLoading: true },
+        settings: {
+          disableJavaScriptFileLoading: true,
+          disableCSSFileLoading: true,
+          handleDisabledFileLoadingAsSuccess: true,
+        },
       },
     },
     globals: true,

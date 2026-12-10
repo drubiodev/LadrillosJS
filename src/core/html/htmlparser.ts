@@ -6,6 +6,7 @@ import
   scanLazyElements,
   getPendingLazyContent,
 } from "../builtins/lazyElement";
+import { isEventDirective } from "../../utils/keyModifiers";
 import
 {
   escapeControlTags,
@@ -160,6 +161,14 @@ function getAttributeBindings(
     // Check each attribute
     for (const attr of Array.from(element.attributes) as Attr[])
     {
+      // Event attributes are source code owned by the handler compiler, not
+      // reactive string sinks. Braces in handler expressions may be ordinary
+      // JavaScript object literals and must never be rebound as attribute data.
+      if (/^on/i.test(attr.name) || isEventDirective(attr.name))
+      {
+        continue;
+      }
+
       // Skip directive attributes - they're handled separately
       if (directiveAttributes.includes(attr.name))
       {

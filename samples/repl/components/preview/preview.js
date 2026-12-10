@@ -9,7 +9,9 @@ const LADRILLOS_SRC = new URL(
 ).href;
 
 let errorMsg = "";
-let activeBlobUrls = [];
+
+const inlineScriptJson = (value) =>
+  JSON.stringify(value).replace(/</g, "\\u003c");
 
 // Build & mount the preview: register every file as a component, then
 // instantiate the first one (the "root") inside the sandboxed iframe.
@@ -18,22 +20,11 @@ function build(files)
   if (!files || files.length === 0) return;
   errorMsg = "";
 
-  // Each file becomes a same-origin blob the sandbox can fetch. With
-  // `allow-same-origin` + `srcdoc`, the iframe inherits our origin, so the
-  // blob URLs are fetchable inside the sandbox.
-  for (const u of activeBlobUrls) URL.revokeObjectURL(u);
-  activeBlobUrls = [];
-  const regs = files.map((f) =>
+  const registrations = files.map((file) =>
   {
-    const base = URL.createObjectURL(
-      new Blob([f.code], { type: "text/html" })
-    );
-    activeBlobUrls.push(base);
-    // `#.html` makes the loader treat the blob as a direct .html source
-    // instead of trying the folder/index.html convention.
-    return { tag: f.tag, url: base + "#.html" };
+    return { tag: file.tag, code: file.code };
   });
-  const rootTag = regs[0].tag;
+  const rootTag = registrations[0].tag;
 
   const doc = `<!DOCTYPE html>
 <html>
@@ -57,15 +48,23 @@ function build(files)
         post(e.reason?.message || String(e.reason))
       );
 
-      const files = ${JSON.stringify(regs)};
+      const files = ${inlineScriptJson(registrations)};
       try {
-        // Register every component first, then mount the root element.
+        // The sandbox creates its own Blob URLs, keeping them in the opaque
+        // origin instead of requiring access to parent-created resources.
         for (const f of files) {
-          await ladrillosjs.registerComponent(f.tag, f.url, true);
+          const url = URL.createObjectURL(
+            new Blob([f.code], { type: "text/html" })
+          );
+          try {
+            await ladrillosjs.registerComponent(f.tag, url + "#.html", true);
+          } finally {
+            URL.revokeObjectURL(url);
+          }
         }
         document
           .getElementById("mount")
-          .appendChild(document.createElement("${rootTag}"));
+          .appendChild(document.createElement(${inlineScriptJson(rootTag)}));
       } catch (e) {
         post(e?.message || String(e));
       }
@@ -88,7 +87,12 @@ $listen(EVENTS.PREVIEW_ERROR, (msg) =>
 // Surface framework/runtime errors reported from inside the sandbox.
 window.addEventListener("message", (e) =>
 {
-  if (e.data && e.data.__repl === "error" && e.data.message)
+  if (e.source !== $refs.frame.contentWindow) return;
+  if (
+    e.data &&
+    e.data.__repl === "error" &&
+    typeof e.data.message === "string"
+  )
   {
     errorMsg = e.data.message;
   }

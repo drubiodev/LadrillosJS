@@ -1,7 +1,8 @@
-import { readFile } from "node:fs/promises";
-import { statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFile, realpath, stat } from "node:fs/promises";
+import { realpathSync, statSync } from "node:fs";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import MagicString from "magic-string";
 import { parseAst, type Plugin } from "vite";
 import { loadCompiler } from "./compiler";
@@ -22,14 +23,53 @@ export interface LadrillosOptions
     dev?: boolean;
     /** Turn "could not precompile this registration" from a warning into an error. */
     strict?: boolean;
+    /**
+     * Extra directories local component scripts may be read from. Scripts are
+     * always limited to their component directory by default.
+     */
+    componentScriptRoots?: string[];
 }
 
 const VIRTUAL_PREFIX = "\0ladrillos-artifact:";
 const SCANNABLE = /\.[cm]?[jt]sx?(?:$|\?)/;
+const SCRIPT_EXTENSIONS = new Set([
+    ".cjs",
+    ".js",
+    ".jsx",
+    ".mjs",
+    ".ts",
+    ".tsx",
+]);
 
 interface Resolved extends ComponentRef
 {
     file: string;
+}
+
+function isWithin(root: string, candidate: string): boolean
+{
+    const relative = path.relative(root, candidate);
+    return relative === "" ||
+        (relative !== ".." &&
+            !relative.startsWith(`..${path.sep}`) &&
+            !path.isAbsolute(relative));
+}
+
+function canonicalRoots(...roots: string[]): string[]
+{
+    return [...new Set(roots)]
+        .map((root) =>
+        {
+            try
+            {
+                return realpathSync(root);
+            }
+            catch
+            {
+                return undefined;
+            }
+        })
+        .filter((root): root is string => root !== undefined);
 }
 
 /**
@@ -45,6 +85,7 @@ function resolveComponent(
     importer: string,
     root: string,
     publicDir: string,
+    allowedRoots: string[],
 ): Resolved | string
 {
     if (!/^\.{0,2}\//.test(ref.path))
@@ -60,24 +101,40 @@ function resolveComponent(
             path.resolve(publicDir, ref.path),
         ];
 
+    let escapedRoot = false;
     const found = [...new Set(candidates)]
-        .map((candidate) =>
+        .flatMap((candidate) =>
         {
             try
             {
-                if (statSync(candidate).isFile()) return candidate;
-                const index = path.join(candidate, "index.html");
-                return statSync(index).isFile() ? index : undefined;
+                const target = statSync(candidate).isFile()
+                    ? candidate
+                    : path.join(candidate, "index.html");
+                if (!statSync(target).isFile()) return [];
+                const real = realpathSync(target);
+                if (!allowedRoots.some((allowed) => isWithin(allowed, real)))
+                {
+                    escapedRoot = true;
+                    return [];
+                }
+                return [real];
             }
             catch
             {
-                return undefined;
+                return [];
             }
-        })
-        .filter((candidate): candidate is string => candidate !== undefined);
+        });
 
-    if (found.length === 0) return `no file found for "${ref.path}"`;
-    if (found.length > 1)
+    const unique = [...new Set(found)];
+    if (unique.length === 0)
+    {
+        if (escapedRoot)
+        {
+            return `"${ref.path}" resolves outside the Vite root and public directory`;
+        }
+        return `no file found for "${ref.path}"`;
+    }
+    if (unique.length > 1)
     {
         return (
             `"${ref.path}" is ambiguous — it exists both next to the importer and at the ` +
@@ -85,12 +142,7 @@ function resolveComponent(
         );
     }
 
-    return { ...ref, file: found[0] };
-}
-
-function artifactId(file: string, tagName: string): string
-{
-    return `${VIRTUAL_PREFIX}${encodeURIComponent(file)}?tag=${encodeURIComponent(tagName)}`;
+    return { ...ref, file: unique[0] };
 }
 
 /** `defineCompiled` defaults to shadow DOM, so only pass the flag when it differs. */
@@ -107,6 +159,97 @@ export default function ladrillos(options: LadrillosOptions = {}): Plugin
     let root = process.cwd();
     let publicDir = path.resolve(root, "public");
     let active = true;
+    let allowedComponentRoots = canonicalRoots(root, publicDir);
+    let componentScriptRoots: string[] = [];
+    const artifacts = new Map<string, Resolved>();
+    const artifactKeys = new Map<string, string>();
+
+    function artifactId(ref: Resolved): string
+    {
+        const key = `${ref.file}\0${ref.name}`;
+        const existing = artifactKeys.get(key);
+        if (existing) return existing;
+
+        const id = VIRTUAL_PREFIX +
+            createHash("sha256").update(key).digest("hex");
+        artifacts.set(id, ref);
+        artifactKeys.set(key, id);
+        return id;
+    }
+
+    async function assertArtifactFile(file: string): Promise<void>
+    {
+        const actual = await realpath(file);
+        if (
+            actual !== file ||
+            !allowedComponentRoots.some((allowed) => isWithin(allowed, actual))
+        )
+        {
+            throw new Error(
+                `Refusing to load component artifact outside the Vite root or ` +
+                `public directory: "${file}".`
+            );
+        }
+    }
+
+    async function loadComponentResource(
+        resourceUrl: string,
+        componentFile: string,
+    ): Promise<string>
+    {
+        let url: URL;
+        try
+        {
+            url = new URL(resourceUrl);
+        }
+        catch
+        {
+            throw new Error(
+                `Component resource is not a valid URL: "${resourceUrl}".`
+            );
+        }
+
+        if (url.protocol !== "file:")
+        {
+            throw new Error(
+                `Blocked network resource "${resourceUrl}" while compiling ` +
+                `"${path.relative(root, componentFile)}". Mark the script as ` +
+                `"external" to load it in the browser instead.`
+            );
+        }
+
+        const requested = fileURLToPath(url);
+        const actual = await realpath(requested);
+        const allowed = [
+            path.dirname(componentFile),
+            ...componentScriptRoots,
+        ].some((allowedRoot) => isWithin(allowedRoot, actual));
+
+        if (!allowed)
+        {
+            throw new Error(
+                `Blocked component script outside its component directory: ` +
+                `"${resourceUrl}". Configure componentScriptRoots only for a ` +
+                `trusted shared directory.`
+            );
+        }
+
+        if (!SCRIPT_EXTENSIONS.has(path.extname(actual).toLowerCase()))
+        {
+            throw new Error(
+                `Blocked component script with unsupported extension: ` +
+                `"${resourceUrl}".`
+            );
+        }
+
+        const details = await stat(actual);
+        if (!details.isFile())
+        {
+            throw new Error(`Component script is not a file: "${resourceUrl}".`);
+        }
+
+        return readFile(actual, "utf8");
+    }
 
     return {
         name: "ladrillosjs",
@@ -118,31 +261,50 @@ export default function ladrillos(options: LadrillosOptions = {}): Plugin
         configResolved(config)
         {
             root = config.root;
-            publicDir = config.publicDir;
+            publicDir = config.publicDir || path.resolve(root, "public");
             active = config.command === "build" || options.dev === true;
+            allowedComponentRoots = canonicalRoots(root, publicDir);
+            componentScriptRoots = [
+                ...new Set((options.componentScriptRoots ?? []).map((scriptRoot) =>
+                {
+                    const configured = path.resolve(root, scriptRoot);
+                    let canonical: string;
+                    try
+                    {
+                        canonical = realpathSync(configured);
+                    }
+                    catch
+                    {
+                        throw new Error(
+                            `componentScriptRoots entry does not exist: ` +
+                            `"${scriptRoot}".`
+                        );
+                    }
+                    if (!statSync(canonical).isDirectory())
+                    {
+                        throw new Error(
+                            `componentScriptRoots entry is not a directory: ` +
+                            `"${scriptRoot}".`
+                        );
+                    }
+                    return canonical;
+                })),
+            ];
         },
 
         resolveId(id)
         {
-            return id.startsWith(VIRTUAL_PREFIX) ? id : null;
+            return active && artifacts.has(id) ? id : null;
         },
 
         async load(id)
         {
-            if (!id.startsWith(VIRTUAL_PREFIX)) return null;
+            if (!active) return null;
+            const artifact = artifacts.get(id);
+            if (!artifact) return null;
+            const { file, name: tagName } = artifact;
 
-            const artifact = id.slice(VIRTUAL_PREFIX.length);
-            const [encodedFile, query] = [
-                artifact.slice(0, artifact.indexOf("?")),
-                artifact.slice(artifact.indexOf("?") + 1),
-            ];
-            const file = decodeURIComponent(encodedFile);
-            const tagName = decodeURIComponent(
-                new URLSearchParams(query).get("tag") ?? ""
-            );
-
-            if (!tagName) this.error(`Artifact request for ${file} carried no tag name.`);
-
+            await assertArtifactFile(file);
             this.addWatchFile(file);
 
             const source = await readFile(file, "utf8");
@@ -152,7 +314,10 @@ export default function ladrillos(options: LadrillosOptions = {}): Plugin
                 source,
                 tagName,
                 pathToFileURL(file).href,
-                { resolveStyleHrefs: false }
+                {
+                    resolveStyleHrefs: false,
+                    loadResource: (url) => loadComponentResource(url, file),
+                },
             );
 
             // Parsing needs a real file: URL to resolve external scripts against,
@@ -188,7 +353,13 @@ export default function ladrillos(options: LadrillosOptions = {}): Plugin
 
                 for (const ref of rewrite.components)
                 {
-                    const result = resolveComponent(ref, id, root, publicDir);
+                    const result = resolveComponent(
+                        ref,
+                        id,
+                        root,
+                        publicDir,
+                        allowedComponentRoots,
+                    );
                     if (typeof result === "string")
                     {
                         failure = result;
@@ -207,7 +378,7 @@ export default function ladrillos(options: LadrillosOptions = {}): Plugin
                 {
                     const local = `__ljs_define_${next++}`;
                     imports.push(
-                        `import ${local} from ${JSON.stringify(artifactId(ref.file, ref.name))};`
+                        `import ${local} from ${JSON.stringify(artifactId(ref))};`
                     );
                     return defineCall(local, ref);
                 });

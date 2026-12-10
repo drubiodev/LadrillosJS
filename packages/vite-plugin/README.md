@@ -44,6 +44,7 @@ At build time that call is replaced with an import of a generated module and a
 | `runtimeImport` | `"ladrillosjs/csp"` | Which entry the generated artifacts import. `ladrillosjs/csp` is the one with no `Function` constructor in it. |
 | `dev` | `false` | Precompile during `vite serve` too. Off by default so editing a component is a plain reload; turn it on to develop under the CSP you will ship. |
 | `strict` | `false` | Turn "could not precompile this registration" from a warning into a build error. Recommended once you are relying on the CSP. |
+| `componentScriptRoots` | `[]` | Additional trusted directories that non-`external` component scripts may read from. By default, local script imports are limited to the component's own directory. |
 
 ## What it will not precompile
 
@@ -59,6 +60,21 @@ for the runtime and reported:
 The failure mode is safe: an untouched call still works. It just needs
 `unsafe-eval`. Turn on `strict` to make that a build failure instead.
 
+## Component resource security
+
+Build-time compilation never fetches an HTTP(S) component script, and it does
+not let component HTML name arbitrary files on the build machine. A local
+`<script src>` must be a JavaScript/TypeScript file in the component's own
+directory. Shared script directories must be explicitly added through
+`componentScriptRoots`; only point this option at trusted source directories.
+Symlinks that escape an allowed directory are rejected.
+
+Scripts intentionally delivered by the browser can use
+`<script external src="https://...">`. They are preserved in the emitted
+artifact and are not fetched by the build process. If build inputs can come
+from untrusted users, still restrict which origins, CSP sources, and runtime
+dependencies the application permits.
+
 ## Path resolution
 
 At runtime a component path resolves against the *page* URL. On disk, the
@@ -69,7 +85,9 @@ guessed at.
 
 ## Requirements
 
+- Node.js 20 or newer.
 - The plugin runs the framework's own parser, so it needs a DOM in Node. It
-  installs `happy-dom` for that.
+  installs `happy-dom` for that with JavaScript, CSS, and child-frame
+  navigation disabled during parsing.
 - Registrations are read as ESTree, which cannot represent TypeScript, so the
   plugin runs with `enforce: "post"` — after Vite's esbuild transform.
