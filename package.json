@@ -1,6 +1,6 @@
 {
   "name": "ladrillosjs",
-  "version": "2.2.2",
+  "version": "2.3.0",
   "description": "A lightweight, zero-dependency web component framework for building modular web applications.",
   "type": "module",
   "main": "./dist/index.js",
@@ -92,6 +92,7 @@
     "serve:cdn-sample": "npx serve samples/cdn-sample -p 8080 --cors",
     "serve:repl": "node scripts/cors-server.mjs samples/repl 8080 .",
     "dev:cdn-csp": "npm run build:cdn && node scripts/cors-server.mjs samples/cdn-csp 8081 .",
+    "dev:mcp": "vite build --config vite.npm.config.ts --emptyOutDir false && node scripts/cors-server.mjs samples/webmcp-todo 8146 .",
     "serve:widget": "npm run build && node scripts/cors-server.mjs samples/embed-widget 8145 .",
     "dev:cdn": "concurrently -n build,cdn,sample -c auto \"npm run watch:cdn\" \"npm run serve:cdn\" \"npm run serve:cdn-sample\"",
     "dev:repl": "concurrently -n build,sample -c auto \"npm run watch:cdn\" \"npm run serve:repl\"",
