@@ -36,6 +36,7 @@
 - [Benchmarks](#-benchmarks)
 - [Examples](#-examples)
 - [Documentation](#-documentation)
+- [AI Coding Agents](#-ai-coding-agents)
 - [Security & Trust Model](#-security--trust-model)
 - [Contributing](#-contributing)
 - [License](#-license)
@@ -810,6 +811,40 @@ Full guides live in the [docs/](docs/README.md) folder:
 
 Upgrading from v1? See the [Migration Guide](docs/17-migration-v1-to-v2.md).
 Using TypeScript? See the [TypeScript guide](docs/18-typescript.md).
+
+---
+
+## 🤖 AI Coding Agents
+
+The [LadrillosJS agent skill](skills/ladrillosjs/SKILL.md) helps compatible
+coding agents build and debug LadrillosJS applications using the framework's
+syntax, documentation, and security model. The skill includes the framework
+guides and examples, so agents can read them offline after installation.
+
+To install it into your project, run:
+
+```bash
+npx skills add drubiodev/LadrillosJS --skill ladrillosjs
+```
+
+Choose the agents you use when prompted. Add `--global` to install for your
+user instead of a single project. Review the skill before installing it; see
+the [skills CLI documentation](https://github.com/vercel-labs/skills) for
+agent support, version pinning, and updates.
+
+Alternatively, copy the complete [skill directory](skills/ladrillosjs/),
+including its `references/` folder, into your agent's supported project or
+user skill location. This also works offline once you have the files, including
+with local models whose agent host supports skills. For GitHub Copilot,
+see the [skill installation guide](https://docs.github.com/en/copilot/how-tos/copilot-on-github/customize-copilot/customize-cloud-agent/add-skills).
+Ask your agent to use the LadrillosJS skill when working on your app; supported
+agents can also load it automatically when relevant.
+
+Installing the npm package alone does not install the skill. The skill is
+maintained for v2; its bundled documentation is a snapshot and may differ from
+your installed framework version. Contributors should update the copies in
+`skills/ladrillosjs/references/` when changing the corresponding files in
+`docs/` or the Vite plugin README.
 
 ---
 
