@@ -71,13 +71,44 @@
   function listTodos() {
     return todos.map((todo) => ({ ...todo }));
   }
+
+  /**
+   * Logs a greeting message.
+   * @webmcp say_hi
+   */
+  function sayHi() {
+    console.log("Hi!");
+  }
 </script>
 
 <style>
-  :host { display: block; }
-  form { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
-  input { flex: 1; min-width: 12rem; }
-  input, button { font: inherit; padding: .35rem .5rem; }
-  li { margin: .5rem 0; }
-  li button { margin-left: .5rem; }
+  :host {
+    display: block;
+  }
+
+  form {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem;
+  }
+
+  input {
+    flex: 1;
+    min-width: 12rem;
+  }
+
+  input,
+  button {
+    font: inherit;
+    padding: .35rem .5rem;
+  }
+
+  li {
+    margin: .5rem 0;
+  }
+
+  li button {
+    margin-left: .5rem;
+  }
 </style>

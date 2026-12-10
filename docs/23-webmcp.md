@@ -27,6 +27,14 @@ function when the component is ready. No separate registration file is needed.
 The same function can still be called by the component's UI. This works with
 runtime-loaded and CSP-precompiled components.
 
+The annotated function can also be in a separate component script loaded with
+`<script src="./tools.js"></script>`. Do not add the `external` attribute:
+that loads the script as-is rather than processing it as component code. If
+the file contains static imports or exports, use
+`<script type="module" src="./tools.js"></script>`. Preserve the JSDoc comments
+until LadrillosJS reads the script, and follow the Vite plugin's trusted script
+directory restrictions for precompiled builds.
+
 WebMCP is experimental and browser support may change. In browsers without
 `document.modelContext.registerTool`, the component continues to work normally.
 For local Chrome testing, see the [WebMCP todo sample](../samples/webmcp-todo).

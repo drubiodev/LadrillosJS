@@ -81,6 +81,10 @@ Save this as `counter.html`:
 </style>
 ```
 
+For larger components, scripts and styles can live in separate files; scripts
+using `import` or `export` need `type="module"`. See
+[component structure](docs/03-components.md#separate-scripts-and-styles).
+
 ### 2. Register and Use It
 
 In your `index.html`, import LadrillosJS from the CDN, register the

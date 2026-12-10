@@ -1,6 +1,6 @@
 # Components
 
-Components are the building blocks of LadrillosJS applications. Each component is a self-contained `.html` file with template, script, and styles.
+Components are the building blocks of LadrillosJS applications. A component uses an `.html` template; its scripts and styles can be inline or in separate files.
 
 ## Component Structure
 
@@ -39,6 +39,49 @@ A component file has three sections:
   }
 </style>
 ```
+
+---
+
+## Separate Scripts and Styles
+
+Inline code is convenient for small components. For larger components, keep
+the HTML, JavaScript, and CSS in separate files when that makes them easier to
+maintain:
+
+```html
+<!-- components/counter/index.html -->
+<link rel="stylesheet" href="./styles/counter.css" />
+<p>Count: {count}</p>
+<button onclick="increment()">Increment</button>
+<script type="module" src="./scripts/counter.js"></script>
+```
+
+```javascript
+// components/counter/scripts/counter.js
+import { step } from "./step.js";
+
+let count = 0;
+function increment() {
+  count += step;
+}
+```
+
+```javascript
+// components/counter/scripts/step.js
+export const step = 1;
+```
+
+The script and stylesheet paths are relative to the component HTML. Imports
+inside `counter.js` are relative to that JavaScript file. A script containing
+static `import` or `export` statements must use `type="module"`, whether it is
+inline or loaded via `src`. For scripts without imports or exports, use
+`<script src="./scripts/counter.js"></script>` if a module is not needed.
+
+Without the `external` attribute, LadrillosJS fetches and processes the script
+as component code, including its reactive declarations. In a precompiled CSP
+build, component scripts must be in the component directory or an explicitly
+trusted `componentScriptRoots` directory; see the
+[Vite plugin](../packages/vite-plugin/README.md#component-resource-security).
 
 ---
 
@@ -386,7 +429,7 @@ Mark a script as `external` when:
 - It attaches itself to `window` / a global and you just want to call into it.
 - It should be loaded once and shared across all components — the framework dedupes external scripts by URL so the same library isn't fetched twice.
 
-Do **not** use `external` for code that needs to read or mutate the component's reactive state, refs, or `$emit`/`$listen`. That code belongs in a regular `<script>` or `<script type="module">` block inside the component.
+Do **not** use `external` for code that needs to read or mutate the component's reactive state, refs, or `$emit`/`$listen`. Use a regular `<script>` or `<script type="module">`, inline or with `src`, without the `external` attribute.
 
 ```html
 <!-- Third-party lib loaded once, globally available -->

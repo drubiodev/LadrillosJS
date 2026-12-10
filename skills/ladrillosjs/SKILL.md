@@ -1,15 +1,15 @@
 ---
 name: ladrillosjs
-description: Build, edit, debug, and review LadrillosJS applications and HTML components. Use for LadrillosJS APIs, registration, reactivity, bindings, directives, events, lifecycle, styling, lazy loading, Vite, TypeScript, migration, or Content Security Policy.
+description: Build, edit, debug, and review LadrillosJS applications and HTML components. Use for LadrillosJS APIs, registration, reactivity, bindings, directives, events, lifecycle, styling, external scripts and styles, WebMCP, lazy loading, Vite, TypeScript, migration, or Content Security Policy.
 license: MIT
 ---
 
 # LadrillosJS
 
-LadrillosJS is a web component framework whose components are HTML files with
-template markup, a `<script>`, and optional `<style>`. It is not React, Vue, or
-Svelte: use the project's existing LadrillosJS patterns rather than inventing
-JSX, hooks, or another framework's directives.
+LadrillosJS is a web component framework whose components use HTML templates
+with optional scripts and styles, either inline or in separate files. It is not
+React, Vue, or Svelte: use the project's existing LadrillosJS patterns rather
+than inventing JSX, hooks, or another framework's directives.
 
 ## Workflow
 
@@ -63,6 +63,34 @@ styles or integration depend on it. See
 [components](references/03-components.md)
 and [Shadow DOM](references/14-shadow-dom.md).
 
+## Organizing scripts and styles
+
+Inline scripts and styles are convenient for small components; for larger
+components, prefer separate files when that improves maintainability and fits
+the project. A component can reference its own reactive code and CSS:
+
+```html
+<link rel="stylesheet" href="./styles/counter.css" />
+<p>Count: {count}</p>
+<button onclick="increment()">Increment</button>
+<script type="module" src="./scripts/counter.js"></script>
+```
+
+`src` and `href` are relative to the component HTML. Imports in an external
+module resolve relative to the JavaScript file. A script containing static
+`import` or `export` statements needs `type="module"`, whether inline or
+external; a component script without imports can use `<script src="...">`.
+The framework fetches and processes component scripts without the `external`
+attribute, so their declarations can participate in component reactivity.
+
+Do not confuse an external file with the `external` attribute: use that
+attribute for third-party scripts loaded as-is, not code that needs component
+state, `$refs`, or event-bus helpers. For precompiled CSP builds, follow the
+Vite plugin's trusted script-directory restrictions and configure
+`componentScriptRoots` for trusted shared directories when necessary. See
+[components](references/03-components.md) and
+[Vite plugin](references/vite-plugin.md).
+
 ## Authoring v2 components
 
 - Simple top-level component script declarations are reactive; use
@@ -88,6 +116,38 @@ and [Shadow DOM](references/14-shadow-dom.md).
 - `<lazy>` and registration-time lazy strategies defer content; consult the
   lazy-loading guide before choosing a trigger. Shadow DOM is the default;
   slots, CSS custom properties, and `::part` support composition and theming.
+
+## WebMCP
+
+When the installed version supports WebMCP, opt in individual component
+functions with a JSDoc description, `@webmcp`, and an `@param` tag for each
+parameter. LadrillosJS registers the tools automatically; do not generate a
+manual registration bridge. Use top-level `function` or `async function`
+declarations with simple positional parameters, not arrow functions. For example:
+
+```js
+/**
+ * Adds a todo.
+ * @webmcp add_todo
+ * @param {string} text - The task to add.
+ */
+function addTodo(text) {
+  if (!text.trim()) throw new Error("Todo text is required.");
+  todos = [...todos, text];
+  return { text };
+}
+```
+
+The JSDoc can also live in a component script loaded with `src`, without the
+`external` attribute. Preserve the comments until LadrillosJS reads the
+script; use `type="module"` when that file contains imports or exports.
+
+The browser API is experimental and may be unavailable; ordinary component
+behavior must still work. Tool names receive per-instance suffixes, so do not
+hard-code them. Validate business rules, expose only intended actions, and
+require appropriate authorization and confirmation for sensitive operations.
+Consult [WebMCP tools](references/23-webmcp.md) for supported types, lifecycle,
+scanner limitations, security, and testing.
 
 ## Public API map
 
@@ -139,6 +199,7 @@ additional files or network access.
 | Tokens, variants, slots, and themeable components | [Design systems](references/19-design-system.md) |
 | Error codes, development diagnostics, and error handlers | [Error handling](references/21-error-handling.md) |
 | CSP, Trusted Types, and precompiled Vite components | [CSP and security](references/22-csp-and-security.md), [Vite plugin](references/vite-plugin.md) |
+| WebMCP JSDoc tools, validation, browser support, and lifecycle | [WebMCP tools](references/23-webmcp.md) |
 
 ## Security and CSP
 

@@ -43,6 +43,7 @@ Welcome to the LadrillosJS documentation! This guide will help you understand ho
 - [**TypeScript**](./18-typescript.md) - Types, entry points, and tsconfig settings
 - [**Error Handling**](./21-error-handling.md) - Diagnostic codes, fixes, and error reporting
 - [**Content Security Policy**](./22-csp-and-security.md) - Which CSP directives LadrillosJS needs, and how to drop `'unsafe-eval'` with a build step
+- [**WebMCP tools**](./23-webmcp.md) - Expose component functions to browser agents with JSDoc
 
 ---
 
