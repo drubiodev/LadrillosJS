@@ -20,15 +20,17 @@ than inventing JSX, hooks, or another framework's directives.
    guarantee of compatibility with every v2 release. Check the installed
    package and its types for version-specific APIs; for v1, consult the
    [migration guide](references/17-migration-v1-to-v2.md).
-3. Use the existing CDN, npm, or precompiled CSP setup. Read the relevant
-   bundled guides in the feature map below before implementing a feature; do
-   not guess API signatures or behavior. They are available offline with the
-   installed skill. If they do not match the installed version, use
-   version-matched documentation if available and report uncertainty.
+3. Use the existing CDN, npm, or precompiled CSP setup. Before implementing,
+   consult only the relevant sections of the bundled guides in the feature map
+   below; search and read bounded ranges rather than entire guides when
+   possible. Do not guess APIs or behavior. If the guides do not match the
+   installed version, use version-matched documentation if available and report
+   uncertainty.
 4. Make the smallest change that fits the app, then run its relevant tests and
    build commands. If possible, exercise the component in a browser and check
    registration, rendering, interactions, and console errors. Report checks
-   that could not be run.
+   that could not be run. Avoid repeated searches and oversized tool output,
+   but never omit validation or necessary context merely to save tokens.
 
 ## Components and registration
 
@@ -65,29 +67,11 @@ and [Shadow DOM](references/14-shadow-dom.md).
 
 ## Organizing scripts and styles
 
-Inline scripts and styles are convenient for small components; for larger
-components, prefer separate files when that improves maintainability and fits
-the project. A component can reference its own reactive code and CSS:
-
-```html
-<link rel="stylesheet" href="./styles/counter.css" />
-<p>Count: {count}</p>
-<button onclick="increment()">Increment</button>
-<script type="module" src="./scripts/counter.js"></script>
-```
-
-`src` and `href` are relative to the component HTML. Imports in an external
-module resolve relative to the JavaScript file. A script containing static
-`import` or `export` statements needs `type="module"`, whether inline or
-external; a component script without imports can use `<script src="...">`.
-The framework fetches and processes component scripts without the `external`
-attribute, so their declarations can participate in component reactivity.
-
-Do not confuse an external file with the `external` attribute: use that
-attribute for third-party scripts loaded as-is, not code that needs component
-state, `$refs`, or event-bus helpers. For precompiled CSP builds, follow the
-Vite plugin's trusted script-directory restrictions and configure
-`componentScriptRoots` for trusted shared directories when necessary. See
+Inline or separate scripts and styles are supported. Component `src` and
+`href` resolve relative to the component HTML; JavaScript imports resolve
+relative to their script. Static imports or exports require `type="module"`.
+Do not use the `external` attribute for scripts that need component state,
+refs, or event-bus helpers. For details and CSP script-root restrictions, see
 [components](references/03-components.md) and
 [Vite plugin](references/vite-plugin.md).
 
@@ -119,35 +103,13 @@ Vite plugin's trusted script-directory restrictions and configure
 
 ## WebMCP
 
-When the installed version supports WebMCP, opt in individual component
-functions with a JSDoc description, `@webmcp`, and an `@param` tag for each
-parameter. LadrillosJS registers the tools automatically; do not generate a
-manual registration bridge. Use top-level `function` or `async function`
-declarations with simple positional parameters, not arrow functions. For example:
-
-```js
-/**
- * Adds a todo.
- * @webmcp add_todo
- * @param {string} text - The task to add.
- */
-function addTodo(text) {
-  if (!text.trim()) throw new Error("Todo text is required.");
-  todos = [...todos, text];
-  return { text };
-}
-```
-
-The JSDoc can also live in a component script loaded with `src`, without the
-`external` attribute. Preserve the comments until LadrillosJS reads the
-script; use `type="module"` when that file contains imports or exports.
-
-The browser API is experimental and may be unavailable; ordinary component
-behavior must still work. Tool names receive per-instance suffixes, so do not
-hard-code them. Validate business rules, expose only intended actions, and
-require appropriate authorization and confirmation for sensitive operations.
-Consult [WebMCP tools](references/23-webmcp.md) for supported types, lifecycle,
-scanner limitations, security, and testing.
+WebMCP exposes page functions to browser agents, separately from coding-agent
+skills. It is experimental; expose only functions the developer intends agents
+to call, and preserve ordinary behavior when the browser API is unavailable.
+Read [WebMCP tools](references/23-webmcp.md) before implementing: it describes
+the JSDoc syntax, automatic registration, parameter validation, lifecycle,
+scanner limits, and authorization and confirmation requirements. Do not
+generate a manual registration bridge for supported LadrillosJS tools.
 
 ## Public API map
 

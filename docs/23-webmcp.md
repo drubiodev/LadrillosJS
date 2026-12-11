@@ -10,6 +10,7 @@ the experimental WebMCP API. Add JSDoc to a top-level function in a component:
   /**
    * Adds an item to the list.
    * @webmcp add_item
+   * @webmcpWrite
    * @param {string} text - The item to add.
    * @returns {object} The added item.
    */
@@ -37,7 +38,13 @@ directory restrictions for precompiled builds.
 
 WebMCP is experimental and browser support may change. In browsers without
 `document.modelContext.registerTool`, the component continues to work normally.
-For local Chrome testing, see the [WebMCP todo sample](../samples/webmcp-todo).
+See [Chrome's WebMCP documentation](https://developer.chrome.com/docs/ai/webmcp)
+for current browser availability and testing requirements. For a local
+LadrillosJS example, see the [WebMCP todo sample](../samples/webmcp-todo).
+
+WebMCP makes selected page functions available to compatible browser agents; it
+does not install an AI model or create a backend MCP server. The coding-agent
+skill is separate and helps agents write LadrillosJS code.
 
 ## JSDoc syntax
 
@@ -54,8 +61,13 @@ For local Chrome testing, see the [WebMCP todo sample](../samples/webmcp-todo).
   and validate its structure inside the function.
 - Mark a parameter optional with `@param {string} [name] - Description`.
   An omitted optional argument is passed as `undefined`.
-- Add `@webmcpReadOnly` only when the function has no side effects. This is a
-  hint to agents, not an access-control mechanism.
+- Add `@webmcpReadOnly` only when the function reads data without changing
+  application or UI state. Add `@webmcpWrite` for a function that changes state.
+  These produce `annotations.readOnlyHint: true` and `false`, respectively.
+  Use at most one of these tags, without arguments. Without either tag,
+  annotations are omitted and WebMCP defaults to potentially mutating.
+  These are hints, not access-control mechanisms; clients may display them
+  differently.
 - `@returns` remains useful documentation but does not generate an output
   schema.
 

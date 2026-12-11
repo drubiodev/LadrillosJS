@@ -42,3 +42,8 @@ or Chrome DevTools' WebMCP panel.
 Each instance gets a unique numeric suffix, such as `add_todo__1`, so tools
 from multiple components do not collide. See [WebMCP documentation](../../docs/23-webmcp.md)
 for the supported JSDoc syntax and lifecycle.
+
+The sample uses `@webmcpWrite` for mutations and `@webmcpReadOnly` for the
+query. The fourth tool, `say_hi`, also uses `@webmcpWrite` because it logs to
+the browser console. These are advisory hints; agents and browsers decide how
+to display and use them.

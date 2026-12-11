@@ -83,7 +83,7 @@ describe("WebMCP todo sample", () =>
     }
 
     const element = await mount(component);
-    await vi.waitFor(() => expect(tools.size).toBe(3));
+    await vi.waitFor(() => expect(tools.size).toBe(4));
     expect(context.waitForToolsUntil).toHaveBeenCalledOnce();
     const add = toolNamed(tools, "add_todo");
     const list = toolNamed(tools, "list_todos");
@@ -92,6 +92,9 @@ describe("WebMCP todo sample", () =>
     expect(add.inputSchema.required).toEqual(["text"]);
     expect(add.inputSchema.properties.text).toEqual({ type: "string", description: "The task to add." });
     expect(list.annotations).toEqual({ readOnlyHint: true });
+    expect(add.annotations).toEqual({ readOnlyHint: false });
+    expect(complete.annotations).toEqual({ readOnlyHint: false });
+    expect(toolNamed(tools, "say_hi").annotations).toEqual({ readOnlyHint: false });
     expect(await add.execute({ text: "Buy milk" })).toEqual({ id: 1, text: "Buy milk", completed: false });
     expect(await list.execute({})).toEqual([{ id: 1, text: "Buy milk", completed: false }]);
     await vi.waitFor(() => expect(element.shadowRoot?.textContent).toContain("Open: Buy milk"));
@@ -112,7 +115,7 @@ describe("WebMCP todo sample", () =>
     const second = document.createElement(component.tagName);
     document.body.appendChild(second);
     mounted.push(second);
-    await vi.waitFor(() => expect(tools.size).toBe(6));
+    await vi.waitFor(() => expect(tools.size).toBe(8));
     const addTools = [...tools.values()].filter((tool) => tool.name.startsWith("add_todo__"));
     expect(new Set(addTools.map((tool) => tool.name)).size).toBe(2);
     await addTools[0].execute({ text: "First" });
@@ -120,10 +123,10 @@ describe("WebMCP todo sample", () =>
     expect(second.shadowRoot?.textContent).not.toContain("First");
     const firstName = addTools[0].name;
     first.remove();
-    expect(tools.size).toBe(3);
+    expect(tools.size).toBe(4);
     await expect(addTools[0].execute({ text: "Stale" })).rejects.toThrow("no longer available");
     document.body.appendChild(first);
-    await vi.waitFor(() => expect(tools.size).toBe(6));
+    await vi.waitFor(() => expect(tools.size).toBe(8));
     expect(tools.has(firstName)).toBe(true);
   });
 
@@ -190,6 +193,22 @@ describe("WebMCP todo sample", () =>
 
 describe("WebMCP JSDoc extraction", () =>
 {
+  it("reports conflicting, repeated, or malformed access tags", () =>
+  {
+    for (const tags of [
+      "@webmcpReadOnly\n * @webmcpWrite",
+      "@webmcpWrite\n * @webmcpWrite",
+      "@webmcpReadOnly false",
+      "@webmcpWrite true",
+    ])
+    {
+      const source = `/**\n * Test.\n * @webmcp test\n * ${tags}\n */\nfunction test() {}`;
+      const report = vi.fn();
+      expect(extractWebMCPTools([{ content: source, type: null }], report)).toEqual([]);
+      expect(report).toHaveBeenCalledOnce();
+    }
+  });
+
   it("ignores examples in strings, templates, regexes, and nested functions", () =>
   {
     const source = [
@@ -260,6 +279,7 @@ describe("WebMCP JSDoc extraction", () =>
     const combine = vi.fn((values: string[], count?: number) => ({ values, count }));
     await registerWebMCPTools(model.context, tools, { combine }, 123, new AbortController().signal);
     const tool = toolNamed(model.tools, "combine");
+    expect(tool.annotations).toBeUndefined();
     expect(tool.inputSchema.required).toEqual(["values"]);
     expect(tool.inputSchema.properties.values).toEqual({
       type: "array", items: { type: "string" }, description: "Values to combine.",

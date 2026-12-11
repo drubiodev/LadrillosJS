@@ -18,6 +18,7 @@ export interface WebMCPTool
   description: string;
   parameters: ToolParameter[];
   readOnly: boolean;
+  write: boolean;
 }
 
 export interface ModelContext
@@ -186,6 +187,13 @@ function parseTool(comment: string, declaration: string): WebMCPTool
   const description = descriptionLines.join(" ");
   if (!description) throw new Error(`WebMCP tool "${name}" needs a description.`);
 
+  const accessTags = lines.filter((line) => /^@webmcp(?:ReadOnly|Write)(?:\s|$)/.test(line));
+  if (accessTags.some((tag) => tag !== "@webmcpReadOnly" && tag !== "@webmcpWrite") ||
+      accessTags.length > 1)
+  {
+    throw new Error(`WebMCP tool "${name}" must have at most one @webmcpReadOnly or @webmcpWrite tag, without arguments.`);
+  }
+
   const signature = fn[2].trim()
     ? fn[2].split(",").map((parameter) => parameter.trim())
     : [];
@@ -226,7 +234,8 @@ function parseTool(comment: string, declaration: string): WebMCPTool
     functionName: fn[1],
     description,
     parameters: signature.map((param) => parameters.get(param)!),
-    readOnly: lines.includes("@webmcpReadOnly"),
+    readOnly: accessTags.includes("@webmcpReadOnly"),
+    write: accessTags.includes("@webmcpWrite"),
   };
 }
 
@@ -383,7 +392,7 @@ export async function registerWebMCPTools(
       name: `${tool.name}__${instanceId}`,
       description: `${tool.description} (Component instance ${instanceId}.)`,
       inputSchema: { type: "object", properties, required, additionalProperties: false },
-      ...(tool.readOnly ? { annotations: { readOnlyHint: true } } : {}),
+      ...(tool.readOnly || tool.write ? { annotations: { readOnlyHint: tool.readOnly } } : {}),
       execute: async (input) =>
       {
         if (signal.aborted) throw new Error(`WebMCP tool "${tool.name}" is no longer available.`);

@@ -33,6 +33,7 @@
   /**
    * Adds a todo to the list.
    * @webmcp add_todo
+   * @webmcpWrite
    * @param {string} text - The task to add.
    * @returns {object} The created todo.
    */
@@ -49,6 +50,7 @@
   /**
    * Marks a todo as completed.
    * @webmcp complete_todo
+   * @webmcpWrite
    * @param {number} id - ID of the todo to complete.
    * @returns {object} The completed todo.
    */
@@ -75,6 +77,7 @@
   /**
    * Logs a greeting message.
    * @webmcp say_hi
+   * @webmcpWrite
    */
   function sayHi() {
     console.log("Hi!");

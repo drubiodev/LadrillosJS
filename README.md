@@ -36,6 +36,7 @@
 - [Benchmarks](#-benchmarks)
 - [Examples](#-examples)
 - [Documentation](#-documentation)
+- [Why AI-Friendly?](#-why-ai-friendly)
 - [AI Coding Agents](#-ai-coding-agents)
 - [Security & Trust Model](#-security--trust-model)
 - [Contributing](#-contributing)
@@ -815,6 +816,32 @@ Full guides live in the [docs/](docs/README.md) folder:
 
 Upgrading from v1? See the [Migration Guide](docs/17-migration-v1-to-v2.md).
 Using TypeScript? See the [TypeScript guide](docs/18-typescript.md).
+
+---
+
+## 🧱 Why AI-Friendly?
+
+LadrillosJS combines familiar web technologies with a small set of component
+conventions:
+
+- **HTML-first components:** Templates use HTML, CSS, and JavaScript with
+  additions such as `{expression}`, `<for>`, and `$bind`. Coding agents can
+  start from familiar web concepts, although they still need to learn the
+  framework's specific syntax.
+- **A skill for coding agents:** The [LadrillosJS agent skill](skills/ladrillosjs/SKILL.md)
+  supplies version-aware guidance and offline reference material to compatible
+  agents. It helps them use the right APIs, but generated code still needs
+  review and testing.
+- **Optional tools for browser agents:** Add `@webmcp` to an intended component
+  function to expose it as a structured tool, without writing a separate
+  registration bridge. WebMCP is experimental and browser-dependent; normal
+  component behavior still works where it is unavailable. See the
+  [WebMCP guide](docs/23-webmcp.md) for supported syntax, authorization, and
+  confirmation guidance.
+
+The coding skill helps developers *build* apps; WebMCP lets compatible browser
+agents *use* explicitly exposed app functions. Neither replaces application
+security or human review.
 
 ---
 
