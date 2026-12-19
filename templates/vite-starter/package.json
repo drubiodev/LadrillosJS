@@ -9,9 +9,10 @@
         "preview": "vite preview"
     },
     "dependencies": {
-        "ladrillosjs": "^2.1.0"
+        "ladrillosjs": "^2.2.2"
     },
     "devDependencies": {
-        "vite": "^7.2.4"
+        "@ladrillosjs/vite-plugin": "^0.2.0",
+        "vite": "^7.3.8"
     }
 }

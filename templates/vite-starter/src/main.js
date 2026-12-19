@@ -1,4 +1,4 @@
-import { configure, registerComponents } from "ladrillosjs";
+import { configure, registerComponents } from "ladrillosjs/csp";
 
 import "./app.css";
 
@@ -10,7 +10,7 @@ configure({
     },
 });
 
-// Paths are absolute because components live in public/ — see README.
+// Literal paths let the Vite plugin precompile each trusted component.
 await registerComponents({
     "app-header": "/components/app-header.html",
     "hello-card": "/components/hello-card.html",

@@ -58,7 +58,7 @@ Two things to know:
 
 - **`'unsafe-eval'` is required here.** With no build step, component
   expressions and handlers are compiled in the browser. To remove it, use the
-  [vite-starter](../vite-starter) plus `@ladrillosjs/vite-plugin` — see
+  [vite-starter](../vite-starter), which includes the Vite plugin. See
   [samples/csp-vite](../../samples/csp-vite).
 - **`style-src` needs no `'unsafe-inline'`.** Component styles are applied as
   adopted stylesheets. You will see one `style-src-elem` report per component
