@@ -69,8 +69,8 @@ export interface LadrillosConfig
    * Only needed under a `require-trusted-types-for 'script'` CSP. Left unset,
    * the framework creates its own pass-through policy named `ladrillosjs`,
    * which must then be listed in the `trusted-types` directive. Supply a
-   * policy here to reuse an existing one, or to sanitize templates that come
-   * from untrusted sources.
+   * policy here to reuse an existing one. Only compile and register trusted
+   * components. An HTML policy cannot validate component code or bindings.
    *
    * Note that enforcement also applies to `new Function`, which only the
    * *default* policy can satisfy — a library cannot install one on your
@@ -78,11 +78,8 @@ export interface LadrillosConfig
    * runtime.
    *
    * @example
-   * configure({
-   *   trustedTypesPolicy: trustedTypes.createPolicy('app', {
-   *     createHTML: (s) => DOMPurify.sanitize(s),
-   *   }),
-   * });
+   * // Use the application's existing policy for reviewed component HTML.
+   * configure({ trustedTypesPolicy: appComponentPolicy });
    */
   trustedTypesPolicy?: TrustedTypesPolicyLike | null;
 }

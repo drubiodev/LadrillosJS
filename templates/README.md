@@ -24,9 +24,10 @@ Start with **cdn-starter** if you are not sure. It has no `package.json`, no
 install step, and no toolchain to keep up to date — open `index.html` on any
 static host and it works.
 
-Move to **vite-starter** when you want npm dependencies, or when you need to
-remove `'unsafe-eval'` from your Content Security Policy. See
-[samples/csp-vite](../samples/csp-vite) for that second step.
+Move to **vite-starter** when you want npm dependencies, or when you need a
+Content Security Policy without `'unsafe-eval'`. The starter precompiles
+components and includes the policy in production builds. The
+[CSP sample](../samples/csp-vite) also reports browser policy violations.
 
 ## Not included, on purpose
 

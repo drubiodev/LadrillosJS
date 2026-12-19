@@ -2,8 +2,8 @@
 
 > **Short version:** by default LadrillosJS compiles your templates and
 > component scripts in the browser, so a page using it needs `'unsafe-eval'` in
-> `script-src`. Add [`@ladrillosjs/vite-plugin`](#eval-free-builds) and it does
-> not — with no change to your components or your code.
+> `script-src`. For Vite apps, use [precompiled components](#eval-free-builds)
+> with `ladrillosjs/csp` to run without that permission.
 
 There are two supported ways to run the same component, and they need different
 policies:
@@ -218,22 +218,25 @@ sanitizing it would strip the markup the framework exists to render. What it
 gives you is compatibility: the framework stops *blocking* an app that enforces
 Trusted Types, and every other sink in your app stays guarded.
 
-If your templates are assembled from untrusted input, supply a policy that
-actually sanitizes:
+**Only compile or register components from trusted sources.** This applies
+to both builds. An HTML sanitizer cannot establish that a component's binding
+expressions, handlers or scripts are trustworthy. Keep user input in data
+bindings inside an authored component. For example, display a comment in
+`<p>{comment}</p>` and supply `comment` as data. Never concatenate it into the
+component source.
+
+If your application already has a Trusted Types policy for reviewed component
+HTML, pass it to `configure` before the first component mounts.
 
 ```js
-import { configure } from "ladrillosjs";
+import { configure } from "ladrillosjs/csp";
 
-configure({
-  trustedTypesPolicy: trustedTypes.createPolicy("app", {
-    createHTML: (s) => DOMPurify.sanitize(s),
-  }),
-});
+// Use a policy created by your application and allowed by your CSP.
+configure({ trustedTypesPolicy: appComponentPolicy });
 ```
 
-That also lets you reuse a policy name your CSP already allows, in which case
-`ladrillosjs` does not need to be in the `trusted-types` list. Call `configure`
-before the first component mounts.
+When this policy is configured, the framework uses it in place of the built-in
+policy. Allow its name in the `trusted-types` directive.
 
 ### Why only the CSP build
 
@@ -318,25 +321,21 @@ npm install -D @ladrillosjs/vite-plugin
 // vite.config.js
 import ladrillos from "@ladrillosjs/vite-plugin";
 
-export default { plugins: [ladrillos()] };
+export default { plugins: [ladrillos({ strict: true, dev: true })] };
 ```
 
-That is the whole change. **Your components do not change and your application
-code does not change.** The plugin rewrites
-
-```js
-registerComponent("my-counter", "./components/counter.html");
-```
-
-into an import of the compiled component plus a call that registers it — so
-there is no fetch, no HTML parse, and no code generation left on the page.
-
-To also drop the now-unused compiler from your bundle, import from the
-eval-free entry:
+Use the CSP entry throughout the application. Keep component names and paths
+literal so the plugin can replace registrations with precompiled components.
 
 ```js
 import { registerComponent } from "ladrillosjs/csp";
+
+registerComponent("my-counter", "./components/counter.html");
 ```
+
+With `dev: true`, Vite also precompiles components during development.
+The [Vite starter](../templates/vite-starter) uses these settings and adds a
+CSP meta tag to the production build.
 
 Do not mix `ladrillosjs` and `ladrillosjs/csp` in one bundle. Both install a
 code-generation backend when their module body runs, so whichever evaluates
@@ -367,23 +366,10 @@ registerComponents([...list]);                    // spread
 registerComponents([{ tag: "x", path: "./x.html", lazy: true }]);  // lazy
 ```
 
-A left-alone call still works — it falls back to runtime compilation, which
-means that page needs `'unsafe-eval'` again. You will see:
-
-```
-Left a component registration for the runtime to handle: path is not a string
-literal. (src/main.js, offset 412) The page will need script-src 'unsafe-eval'
-unless this is precompiled.
-```
-
-Turn those warnings into build failures:
-
-```js
-ladrillos({ strict: true })
-```
-
-Use `strict` in CI once you are on a strict CSP. It is the difference between
-intending to be eval-free and being eval-free.
+With `strict: true`, the plugin fails the build when it reports a skipped
+registration. Without strict mode, the plugin warns and leaves that call
+in place. Only the default runtime can compile it in the browser, which
+requires `'unsafe-eval'`. Keep strict mode enabled with the CSP entry.
 
 `lazy: true` is skipped on purpose: a lazy component is one you asked *not* to
 define up front, and precompiling it would pull it into the initial bundle and

@@ -22,8 +22,8 @@ import
   getComponentContext,
   ErrorCode,
 } from "../../utils/devWarnings";
-import { createReactiveState } from "./reactivity";
-import { compileEvaluator, compileHandler, compileSetup, onBackendChange } from "./compiler";
+import { createBindingUpdater, createReactiveState } from "./reactivity";
+import { compileEvaluator, compileHandler, compileSetup, getCodegenBackend, onBackendChange } from "./compiler";
 import { transformCodeToStateAccess } from "../../utils/stateTransform";
 import
 {
@@ -32,11 +32,6 @@ import
 } from "../helpers/frameworkHelpers";
 import { eventBusHelperNames, createEventBusHelpers } from "../events/eventBus";
 import { getPendingLazyContent } from "../builtins/lazyElement";
-import
-{
-  isPureAttributeBinding,
-  setBoundAttribute,
-} from "../html/attributeBinding";
 
 /**
  * Gets the actual HTMLElement from either a direct element or a ShadowRoot.
@@ -104,7 +99,7 @@ export async function loadScripts(
   const reactiveState = createReactiveState(
     initialState,
     bindings,
-    (binding, state) => updateSingleBinding(binding, state),
+    updateSingleBinding,
     onStateChange,
   );
 
@@ -1278,10 +1273,30 @@ let cachedShadowedUndefined: undefined[] | null = null;
 function evaluateExpression(
   expression: string,
   state: Record<string, unknown>,
+  binding?: BindingDescriptor["bindings"][number],
 ): unknown
 {
   try
   {
+    // The parser already identified simple reads like {count} and
+    // {user.name}. Read those slots directly without collecting every
+    // state value. Other backends still control their own artifact lookup.
+    if (binding?.isExpression === false && getCodegenBackend().name === "runtime")
+    {
+      const path = binding.path;
+      const root = path[0];
+      if (root && !RESERVED_WORDS.has(root) &&
+        Object.prototype.propertyIsEnumerable.call(state, root))
+      {
+        let value = state[root];
+        for (let i = 1; i < path.length; i++)
+        {
+          value = (value as Record<string, unknown>)[path[i]];
+        }
+        return value;
+      }
+    }
+
     // Only valid JS identifiers can be `new Function` parameter names. Some
     // state keys come from DOM attributes, which may be hyphenated (e.g.
     // "data-id", "is-open"); passing those as params would throw a SyntaxError
@@ -1510,73 +1525,8 @@ function createContextEvaluator(
   return evaluator;
 }
 
-/**
- * Updates a single binding with new state values.
- * Called by the reactive system when a dependency changes.
- */
-function updateSingleBinding(
-  descriptor: BindingDescriptor,
-  state: Record<string, unknown>,
-): void
-{
-  // Pure attribute bindings (the whole value is a single {expr}) can preserve
-  // the evaluated value's data type. When the value is a non-primitive
-  // (array/object/function), assign it as a DOM PROPERTY on the target element
-  // instead of stringifying it into an attribute. This mirrors how Lit/Vue
-  // pass complex props to custom elements and lets children receive a real
-  // array/object instead of "item1,item2,item3".
-  if (isPureAttributeBinding(descriptor))
-  {
-    const element =
-      (descriptor as any).element ?? descriptor.node.parentElement;
-    const evaluated = evaluateExpression(descriptor.bindings[0].raw, state);
-
-    if (element)
-    {
-      setBoundAttribute(
-        element,
-        descriptor.attributeName!,
-        evaluated,
-        {
-          pureBinding: true,
-          template: descriptor.original,
-          values: [evaluated],
-        },
-      );
-    }
-    return;
-  }
-
-  let result = descriptor.original;
-  const values: unknown[] = [];
-
-  // Evaluate and replace each {expression} in the text
-  for (const binding of descriptor.bindings)
-  {
-    const evaluated = evaluateExpression(binding.raw, state);
-    values.push(evaluated);
-    const stringValue = String(evaluated ?? "");
-    result = result.replace(`{${binding.raw}}`, stringValue);
-  }
-
-  if (descriptor.isAttribute && descriptor.attributeName)
-  {
-    // Update element attribute
-    const element =
-      (descriptor as any).element ?? descriptor.node.parentElement;
-    if (element)
-    {
-      setBoundAttribute(element, descriptor.attributeName, result, {
-        template: descriptor.original,
-        values,
-      });
-    }
-  } else
-  {
-    // Update text node content
-    descriptor.node.textContent = result;
-  }
-}
+// Initial render and reactive writes use the same interpolation and DOM policy.
+const updateSingleBinding = createBindingUpdater(evaluateExpression);
 
 /**
  * Replaces all {expression} bindings in the template with their evaluated values.

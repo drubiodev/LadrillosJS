@@ -9,9 +9,9 @@
  * The built-in policy is a pass-through, deliberately. Its input is the
  * component template the developer authored, not user input, and sanitizing it
  * would strip the very markup the framework exists to render. Its job is to
- * keep the framework usable under enforcement, not to sanitize. Applications
- * that build templates from untrusted input should supply their own sanitizing
- * policy via `configure({ trustedTypesPolicy })`.
+ * keep the framework usable under enforcement. Only compile or register
+ * trusted components. A custom HTML policy cannot validate component scripts,
+ * binding expressions or handlers.
  */
 
 import { warn } from "../../utils/devWarnings";

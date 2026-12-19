@@ -914,8 +914,10 @@ Practical guidance:
   it for that exact output context and apply it through an explicit application
   API. Do not expect generic attribute escaping to make those contexts safe.
 
-In short: untrusted **data** through LadrillosJS's bindings is safe; untrusted
-**templates/scripts** are not, because those *are* your application code.
+Keep untrusted values in data bindings. URL scheme checks do not restrict
+destinations to your own origin. If a destination must be trusted, resolve the
+URL and check its origin against an application allowlist. Review custom
+element properties according to how the receiving component uses them.
 
 ### Content Security Policy
 
@@ -936,16 +938,22 @@ attributes are removed and reattached via `addEventListener()` — and neither i
 adopted as a constructed stylesheet rather than injected as `<style>`.
 `require-trusted-types-for 'script'` is supported on the build below.
 
-**If you use Vite, you can drop `'unsafe-eval'`.** Add
+**For production Vite builds, prefer precompiled components.** Add
 [`@ladrillosjs/vite-plugin`](packages/vite-plugin) and import from
-`ladrillosjs/csp`; components are compiled at build time instead, with no
-change to your components or your code:
+`ladrillosjs/csp` throughout the application. Keep the default and core
+runtime entries out of this bundle. Strict mode fails the build if the plugin
+reports a registration it cannot precompile.
 
 ```js
 // vite.config.js
 import ladrillos from "@ladrillosjs/vite-plugin";
 
-export default { plugins: [ladrillos()] };
+export default { plugins: [ladrillos({ strict: true, dev: true })] };
+```
+
+```js
+// Application entry
+import { registerComponent } from "ladrillosjs/csp";
 ```
 
 See [Content Security Policy](docs/22-csp-and-security.md) for the full

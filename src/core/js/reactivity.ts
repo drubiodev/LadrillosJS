@@ -30,6 +30,43 @@ type UpdateBindingFn = (
  */
 const REACTIVE_ARRAY = Symbol("reactive-array");
 
+// Only the renderer needs a snapshot. Keep raw targets private and let the
+// proxy and its backing array be collected together.
+const reactiveArrays = new WeakMap<unknown[], {
+  target: unknown[];
+  notify: () => void;
+}>();
+
+/**
+ * Take one independent snapshot for reconciliation. Array.from(proxy)
+ * goes through two get traps per row (length and index). For the built-in
+ * array iterator, read the backing array directly and mirror the proxy's
+ * nested-array wrapping. Custom iterators must still receive the proxy.
+ */
+export function snapshotLoopItems(value: Iterable<unknown>): unknown[]
+{
+  const array = Array.isArray(value) ? reactiveArrays.get(value) : undefined;
+  if (!array) return Array.from(value);
+
+  const iterator = value[Symbol.iterator];
+  if (iterator !== Array.prototype.values)
+  {
+    // Read a custom iterator getter only once and preserve its receiver.
+    return iterator == null
+      ? Array.from(value)
+      : Array.from({ [Symbol.iterator]: () => iterator.call(value) });
+  }
+
+  const { target, notify } = array;
+  const items: unknown[] = [];
+  for (let i = 0; i < target.length; i++)
+  {
+    const item = target[i];
+    items.push(Array.isArray(item) ? createReactiveArray(item, notify) : item);
+  }
+  return items;
+}
+
 /**
  * Symbol exposing the set of mutation subscribers on a reactive array.
  * When the same array is shared across owners (e.g. a parent passes it to a
@@ -123,9 +160,9 @@ export function createReactiveArray<T>(arr: T[], onMutate: () => void): T[]
 
       // Intercept mutation methods
       if (
+        typeof value === "function" &&
         typeof key === "string" &&
-        ARRAY_MUTATION_METHODS.includes(key as any) &&
-        typeof value === "function"
+        ARRAY_MUTATION_METHODS.includes(key as any)
       )
       {
         return (...args: unknown[]) =>
@@ -195,6 +232,7 @@ export function createReactiveArray<T>(arr: T[], onMutate: () => void): T[]
     },
   });
 
+  reactiveArrays.set(reactiveArray, { target: arr, notify });
   return reactiveArray;
 }
 
@@ -696,7 +734,8 @@ function expressionDependsOn(
 export function createBindingUpdater(
   evaluateExpression: (
     expr: string,
-    context: Record<string, unknown>
+    context: Record<string, unknown>,
+    binding: BindingDescriptor["bindings"][number]
   ) => unknown
 ): UpdateBindingFn
 {
@@ -711,6 +750,7 @@ export function createBindingUpdater(
         const evaluated = evaluateExpression(
           descriptor.bindings[0].raw,
           state,
+          descriptor.bindings[0],
         );
         setBoundAttribute(
           element,
@@ -726,16 +766,18 @@ export function createBindingUpdater(
       return;
     }
 
-    let result = descriptor.original;
-    const values: unknown[] = [];
-
-    // Re-evaluate each {expression} in the binding
-    for (const binding of descriptor.bindings)
+    // Join the authored literals in one pass. Never search an already
+    // interpolated string: a value may itself contain braces or dollar signs.
+    const statics = descriptor.statics ??= descriptor.original.split(/{[^}]+}/g);
+    const values: unknown[] | undefined =
+      descriptor.attributeName?.toLowerCase() === "style" ? [] : undefined;
+    let result = statics[0];
+    for (let i = 0; i < descriptor.bindings.length; i++)
     {
-      const evaluated = evaluateExpression(binding.raw, state);
-      values.push(evaluated);
-      const stringValue = String(evaluated ?? "");
-      result = result.replace(`{${binding.raw}}`, stringValue);
+      const binding = descriptor.bindings[i];
+      const evaluated = evaluateExpression(binding.raw, state, binding);
+      values?.push(evaluated);
+      result += String(evaluated ?? "") + statics[i + 1];
     }
 
     // Update the DOM
@@ -752,7 +794,7 @@ export function createBindingUpdater(
       }
     } else
     {
-      descriptor.node.textContent = result;
+      if (descriptor.node.data !== result) descriptor.node.data = result;
     }
   };
 }

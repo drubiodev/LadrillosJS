@@ -22,14 +22,15 @@ import { defineConfig } from "vite";
 import ladrillos from "@ladrillosjs/vite-plugin";
 
 export default defineConfig({
-  plugins: [ladrillos()],
+  plugins: [ladrillos({ strict: true, dev: true })],
 });
 ```
 
-No source changes. Registrations you already wrote keep working:
+Use the CSP entry throughout your app to keep the runtime compiler out of
+the bundle. This configuration precompiles in development and production.
 
 ```js
-import { registerComponent } from "ladrillosjs";
+import { registerComponent } from "ladrillosjs/csp";
 
 await registerComponent("my-button", "./components/button.html");
 ```
@@ -57,8 +58,9 @@ for the runtime and reported:
   opposite of what was asked for
 - a path that resolves to no file, or to two different files
 
-The failure mode is safe: an untouched call still works. It just needs
-`unsafe-eval`. Turn on `strict` to make that a build failure instead.
+With `strict: true`, reported skips fail the build. Otherwise the plugin
+warns and leaves the call in place. The CSP entry cannot compile missing
+artifacts at runtime.
 
 ## Component resource security
 
@@ -71,9 +73,8 @@ Symlinks that escape an allowed directory are rejected.
 
 Scripts intentionally delivered by the browser can use
 `<script external src="https://...">`. They are preserved in the emitted
-artifact and are not fetched by the build process. If build inputs can come
-from untrusted users, still restrict which origins, CSP sources, and runtime
-dependencies the application permits.
+artifact. Only compile trusted component files. Restrict external scripts
+to reviewed sources and allow their origins in the application's CSP.
 
 ## Path resolution
 
