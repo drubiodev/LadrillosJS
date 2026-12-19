@@ -81,7 +81,7 @@ Without the `external` attribute, LadrillosJS fetches and processes the script
 as component code, including its reactive declarations. In a precompiled CSP
 build, component scripts must be in the component directory or an explicitly
 trusted `componentScriptRoots` directory; see the
-[Vite plugin](../packages/vite-plugin/README.md#component-resource-security).
+[Vite plugin](./vite-plugin.md#component-resource-security).
 
 ---
 

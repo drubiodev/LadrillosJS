@@ -17,20 +17,24 @@ export interface WebMCPTool
   functionName: string;
   description: string;
   parameters: ToolParameter[];
-  readOnly: boolean;
-  write: boolean;
+  inputSchema: ReturnType<typeof createInputSchema>;
+  annotations?: ToolMetadata["annotations"];
 }
 
-export interface ModelContext
+interface ToolMetadata
+{
+  description: string;
+  inputSchema: object;
+  annotations?: { readOnlyHint?: boolean; untrustedContentHint?: boolean };
+}
+
+export interface ToolRegistry
 {
   registerTool(
     tool: {
       name: string;
-      description: string;
-      inputSchema: object;
-      annotations?: { readOnlyHint: boolean };
-      execute: (input: unknown) => Promise<unknown>;
-    },
+      execute: (input: unknown, options?: { signal?: AbortSignal }) => Promise<unknown>;
+    } & (ToolMetadata | { naturalLanguageProperties: ToolMetadata & { outputSchema: object } }),
     options: { signal: AbortSignal },
   ): void | Promise<void>;
   waitForToolsUntil?(promise: Promise<void>): void;
@@ -55,7 +59,7 @@ function skipQuoted(code: string, start: number): number
     if (code[i] === quote) return i + 1;
     if (quote === "`" && code[i] === "$" && code[i + 1] === "{")
     {
-      i = skipExpression(code, i + 2);
+      i = scanScript(code, i + 2);
       continue;
     }
     i++;
@@ -100,12 +104,22 @@ function ambiguousSyntax(): Error
   return new Error("Cannot safely scan @webmcp after an ambiguous / expression. Place annotated functions before it or move it to another script.");
 }
 
-function skipExpression(code: string, start: number): number
+function canStartDeclaration(previous: string): boolean
 {
-  let depth = 1;
+  if (!previous || previous === ";" || previous === "}") return true;
+  // Allow a preceding value in semicolon-free scripts. Exclude operators
+  // and keywords that would turn a named function into an expression.
+  return /^[\w$)\]]/.test(previous) && !regexAllowed(previous) && !/^(new|default|extends)$/.test(previous);
+}
+
+// Share the same lexical rules inside template substitutions. Only the outer
+// scan receives a visitor, so interpolated examples can never register tools.
+function scanScript(code: string, start: number, visit?: (comment: string, next: number) => void): number
+{
+  let depth = 0;
   let previous = "";
   let i = start;
-  while (i < code.length && depth > 0)
+  while (i < code.length)
   {
     const ch = code[i];
     if (ch === "'" || ch === '"' || ch === "`")
@@ -121,7 +135,15 @@ function skipExpression(code: string, start: number): number
     else if (ch === "/" && code[i + 1] === "*")
     {
       const end = code.indexOf("*/", i + 2);
-      i = end < 0 ? code.length : end + 2;
+      if (end < 0) return code.length;
+      const next = end + 2;
+      if (visit && depth === 0 && code[i + 2] === "*" &&
+          canStartDeclaration(previous))
+      {
+        const comment = code.slice(i, next);
+        if (/@webmcp(?:\s|\*\/|$)/.test(comment)) visit(comment, next);
+      }
+      i = next;
     }
     else if (ch === "/" && regexAllowed(previous))
     {
@@ -130,6 +152,7 @@ function skipExpression(code: string, start: number): number
     }
     else if (ch === "/" && ambiguousSlash(previous))
     {
+      if (visit && !code.includes("@webmcp", i)) return code.length;
       throw ambiguousSyntax();
     }
     else if ((ch === "+" || ch === "-") && code[i + 1] === ch)
@@ -145,13 +168,35 @@ function skipExpression(code: string, start: number): number
     }
     else
     {
-      if (ch === "{") depth++;
-      else if (ch === "}") depth--;
+      if (ch === "{" || ch === "(" || ch === "[") depth++;
+      else if (ch === "}" || ch === ")" || ch === "]")
+      {
+        if (!visit && depth === 0 && ch === "}") return i + 1;
+        if (--depth < 0) throw new Error("Cannot safely determine the scope of @webmcp annotations.");
+      }
       if (!/\s/.test(ch)) previous = ch;
       i++;
     }
   }
   return i;
+}
+
+// The schema is identical across instances. Freeze it before sharing it with
+// the browser so a shim cannot change another instance's validation rules.
+function createInputSchema(parameters: ToolParameter[])
+{
+  const properties = Object.fromEntries(parameters.map(({ name, type, array, description }) =>
+    [name, Object.freeze(array
+      ? { type: "array", items: Object.freeze({ type }), description }
+      : { type, description })],
+  ));
+  const required = parameters.filter((p) => !p.optional).map((p) => p.name);
+  return Object.freeze({
+    type: "object",
+    properties: Object.freeze(properties),
+    required: Object.freeze(required),
+    additionalProperties: false,
+  });
 }
 
 function parseTool(comment: string, declaration: string): WebMCPTool
@@ -187,11 +232,22 @@ function parseTool(comment: string, declaration: string): WebMCPTool
   const description = descriptionLines.join(" ");
   if (!description) throw new Error(`WebMCP tool "${name}" needs a description.`);
 
-  const accessTags = lines.filter((line) => /^@webmcp(?:ReadOnly|Write)(?:\s|$)/.test(line));
-  if (accessTags.some((tag) => tag !== "@webmcpReadOnly" && tag !== "@webmcpWrite") ||
-      accessTags.length > 1)
+  const hints: NonNullable<ToolMetadata["annotations"]> = {};
+  for (const tag of lines)
   {
-    throw new Error(`WebMCP tool "${name}" must have at most one @webmcpReadOnly or @webmcpWrite tag, without arguments.`);
+    if (tag === markers[0] || !/^@webmcp/i.test(tag)) continue;
+    if ((tag === "@webmcpReadOnly" || tag === "@webmcpWrite") && hints.readOnlyHint === undefined)
+    {
+      hints.readOnlyHint = tag === "@webmcpReadOnly";
+    }
+    else if (tag === "@webmcpUntrustedContent" && !hints.untrustedContentHint)
+    {
+      hints.untrustedContentHint = true;
+    }
+    else
+    {
+      throw new Error(`Invalid, repeated or conflicting WebMCP tag on "${name}": ${tag}`);
+    }
   }
 
   const signature = fn[2].trim()
@@ -229,13 +285,14 @@ function parseTool(comment: string, declaration: string): WebMCPTool
   {
     throw new Error(`Every parameter of WebMCP tool "${name}" must have a matching @param.`);
   }
+  const ordered = signature.map((param) => parameters.get(param)!);
   return {
     name,
     functionName: fn[1],
     description,
-    parameters: signature.map((param) => parameters.get(param)!),
-    readOnly: accessTags.includes("@webmcpReadOnly"),
-    write: accessTags.includes("@webmcpWrite"),
+    parameters: ordered,
+    inputSchema: createInputSchema(ordered),
+    annotations: Object.keys(hints).length ? Object.freeze(hints) : undefined,
   };
 }
 
@@ -254,90 +311,29 @@ export function extractWebMCPTools(
   {
     const code = script.content;
     if (!code.includes("@webmcp")) continue;
-    let depth = 0;
-    let previous = "";
-    let i = 0;
-    while (i < code.length)
+    try
     {
-      const ch = code[i];
-      if (ch === "'" || ch === '"' || ch === "`")
+      scanScript(code, 0, (comment, next) =>
       {
         try
         {
-          i = skipQuoted(code, i);
+          const tool = parseTool(comment, code.slice(next).trimStart());
+          if (names.has(tool.name))
+          {
+            throw new Error(`Duplicate WebMCP tool name "${tool.name}" in one component.`);
+          }
+          names.add(tool.name);
+          tools.push(tool);
         }
         catch (cause)
         {
           reportError(cause instanceof Error ? cause : new Error(String(cause)));
-          break;
         }
-        previous = "value";
-      }
-      else if (ch === "/" && code[i + 1] === "/")
-      {
-        const end = code.indexOf("\n", i + 2);
-        i = end < 0 ? code.length : end;
-      }
-      else if (ch === "/" && code[i + 1] === "*")
-      {
-        const end = code.indexOf("*/", i + 2);
-        const next = end < 0 ? code.length : end + 2;
-        const comment = code.slice(i, next);
-        if (depth === 0 && comment.startsWith("/**") && /@webmcp(?:\s|\*\/|$)/.test(comment))
-        {
-          try
-          {
-            const tool = parseTool(comment, code.slice(next).trimStart());
-            if (names.has(tool.name))
-            {
-              throw new Error(`Duplicate WebMCP tool name "${tool.name}" in one component.`);
-            }
-            names.add(tool.name);
-            tools.push(tool);
-          }
-          catch (error)
-          {
-            reportError(error instanceof Error ? error : new Error(String(error)));
-          }
-        }
-        i = next;
-      }
-      else if (ch === "/" && regexAllowed(previous))
-      {
-        i = skipRegex(code, i);
-        previous = "value";
-      }
-      else if (ch === "/" && ambiguousSlash(previous))
-      {
-        if (code.includes("@webmcp", i)) reportError(ambiguousSyntax());
-        break;
-      }
-      else if ((ch === "+" || ch === "-") && code[i + 1] === ch)
-      {
-        i += 2;
-        previous = "value";
-      }
-      else if (/[A-Za-z_$]/.test(ch))
-      {
-        const start = i++;
-        while (i < code.length && /[\w$]/.test(code[i])) i++;
-        previous = code.slice(start, i);
-      }
-      else
-      {
-        if (ch === "{") depth++;
-        else if (ch === "}")
-        {
-          depth--;
-          if (depth < 0)
-          {
-            reportError(new Error("Cannot safely determine the scope of @webmcp annotations."));
-            break;
-          }
-        }
-        if (!/\s/.test(ch)) previous = ch;
-        i++;
-      }
+      });
+    }
+    catch (cause)
+    {
+      reportError(cause instanceof Error ? cause : new Error(String(cause)));
     }
   }
   return tools;
@@ -363,11 +359,12 @@ function matchesParameter(value: unknown, parameter: ToolParameter): boolean
 }
 
 export async function registerWebMCPTools(
-  context: ModelContext,
+  registry: ToolRegistry,
   tools: WebMCPTool[],
   state: Record<string, unknown>,
   instanceId: number,
   signal: AbortSignal,
+  useToolManager = false,
 ): Promise<void>
 {
   for (const tool of tools)
@@ -378,24 +375,19 @@ export async function registerWebMCPTools(
     {
       throw new Error(`WebMCP function "${tool.functionName}" is not available in component state.`);
     }
-    const properties = Object.fromEntries(tool.parameters.map((parameter) =>
-    {
-      const schema = parameter.array
-        ? { type: "array", items: { type: parameter.type } }
-        : { type: parameter.type };
-      return [parameter.name, { ...schema, description: parameter.description }];
-    }));
-    const required = tool.parameters.filter((parameter) => !parameter.optional)
-      .map((parameter) => parameter.name);
-    const parameterNames = new Set(tool.parameters.map((parameter) => parameter.name));
-    await context.registerTool({
-      name: `${tool.name}__${instanceId}`,
+    const metadata = {
       description: `${tool.description} (Component instance ${instanceId}.)`,
-      inputSchema: { type: "object", properties, required, additionalProperties: false },
-      ...(tool.readOnly || tool.write ? { annotations: { readOnlyHint: tool.readOnly } } : {}),
-      execute: async (input) =>
+      inputSchema: tool.inputSchema,
+      ...(tool.annotations && { annotations: tool.annotations }),
+    };
+    await registry.registerTool({
+      name: `${tool.name}__${instanceId}`,
+      // The draft requires an output schema. {} accepts any JSON result.
+      ...(useToolManager ? { naturalLanguageProperties: { ...metadata, outputSchema: {} } } : metadata),
+      execute: async (input, options) =>
       {
         if (signal.aborted) throw new Error(`WebMCP tool "${tool.name}" is no longer available.`);
+        options?.signal?.throwIfAborted();
         if (input === null || typeof input !== "object" || Array.isArray(input))
         {
           throw new Error(`WebMCP tool "${tool.name}" expects an object.`);
@@ -403,7 +395,7 @@ export async function registerWebMCPTools(
         const values = input as Record<string, unknown>;
         for (const key of Object.keys(values))
         {
-          if (!parameterNames.has(key))
+          if (!Object.prototype.hasOwnProperty.call(tool.inputSchema.properties, key))
           {
             throw new Error(`Unexpected parameter "${key}" for WebMCP tool "${tool.name}".`);
           }

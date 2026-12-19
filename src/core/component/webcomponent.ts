@@ -35,7 +35,16 @@ import
   scheduleComponentUpdate,
   unregisterComponent,
 } from "../scheduler/batchScheduler";
-import type { ModelContext } from "./webmcp";
+import type { ToolRegistry } from "./webmcp";
+
+function getWebMCPRegistry(doc: Document)
+{
+  const manager = (doc.defaultView as (Window & { toolManager?: ToolRegistry }) | null)?.toolManager;
+  if (typeof manager?.registerTool === "function") return { registry: manager, useToolManager: true };
+  const context = (doc as Document & { modelContext?: ToolRegistry }).modelContext;
+  if (typeof context?.registerTool === "function") return { registry: context, useToolManager: false };
+  return undefined;
+}
 
 /**
  * Instance member names that live on the component itself (as class fields),
@@ -104,7 +113,7 @@ export function createWebComponentClass(
   const allScriptContent = scripts.map((s) => s.content).join("\n");
   const declaredVariables = extractVariableNames(allScriptContent);
   const toolContext = { tagName, sourcePath };
-  const hasWebMCPAnnotations = scripts.some((script) => script.content.includes("@webmcp"));
+  const hasWebMCPAnnotations = allScriptContent.includes("@webmcp");
   let webMCPLoad: Promise<{
     module: typeof import("./webmcp");
     tools: ReturnType<typeof import("./webmcp").extractWebMCPTools>;
@@ -115,7 +124,11 @@ export function createWebComponentClass(
       tools: module.extractWebMCPTools(scripts, (cause) =>
         error("Invalid WebMCP documentation.", toolContext, cause),
       ),
-    }));
+    })).catch((cause: unknown) =>
+    {
+      webMCPLoad = undefined;
+      throw cause;
+    });
 
   // Combine script variables + template binding variables for observed attributes
   // This allows {title} in template to auto-bind from title="value" attribute
@@ -205,7 +218,19 @@ export function createWebComponentClass(
       // Prevent double initialization (can happen with some frameworks)
       if (this._initialized) return;
       this._initialized = true;
-      const webMCPController = hasWebMCPAnnotations ? new AbortController() : null;
+      let webMCP: ReturnType<typeof getWebMCPRegistry>;
+      if (hasWebMCPAnnotations)
+      {
+        try
+        {
+          webMCP = getWebMCPRegistry(this.ownerDocument);
+        }
+        catch (cause)
+        {
+          error("Could not access WebMCP.", toolContext, cause);
+        }
+      }
+      const webMCPController = webMCP ? new AbortController() : null;
       this._webMCPController = webMCPController;
 
       // Set component context for better error messages
@@ -502,21 +527,20 @@ export function createWebComponentClass(
         );
       }
 
-      const modelContext = webMCPController &&
-        (this.ownerDocument as Document & { modelContext?: ModelContext }).modelContext;
-      if (modelContext && typeof modelContext.registerTool === "function" &&
-        !webMCPController.signal.aborted && this.isConnected)
+      if (webMCP && webMCPController && !webMCPController.signal.aborted && this.isConnected)
       {
+        const { registry, useToolManager } = webMCP;
         const registration = loadWebMCP().then(({ module, tools }) =>
         {
           if (webMCPController.signal.aborted || !this.isConnected || tools.length === 0) return;
           this._webMCPInstanceId ||= module.newWebMCPInstanceId();
           return module.registerWebMCPTools(
-            modelContext,
+            registry,
             tools,
             this.state,
             this._webMCPInstanceId,
             webMCPController.signal,
+            useToolManager,
           );
         }).catch((cause: unknown) =>
         {
@@ -529,7 +553,7 @@ export function createWebComponentClass(
         });
         try
         {
-          modelContext.waitForToolsUntil?.(registration);
+          registry.waitForToolsUntil?.(registration);
         }
         catch (cause)
         {

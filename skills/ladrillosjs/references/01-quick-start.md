@@ -4,7 +4,9 @@ Get a LadrillosJS component working in under 5 minutes — **no build tools, no 
 
 ## Why It's So Simple
 
-LadrillosJS is delivered as a single file from a CDN, which means:
+The CDN entry loads native ES modules, including any shared chunks it imports.
+Use a pinned version in production or self-host the complete build. For WebMCP,
+choose a [compatible build](./23-webmcp.md) and use HTTPS or localhost.
 
 - **Zero installation** — just add a `<script>` tag
 - **No build step** — write HTML, CSS, and JS directly

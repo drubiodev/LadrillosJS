@@ -467,7 +467,7 @@ function diffUnkeyed(oldItems, newItems) {
 ## Build Outputs
 
 LadrillosJS v2 ships **ESM-only** with four entry points (see
-[`package.json` `exports`](../package.json)):
+[`package.json` `exports`](https://github.com/drubiodev/LadrillosJS/blob/main/package.json)):
 
 ```
 dist/

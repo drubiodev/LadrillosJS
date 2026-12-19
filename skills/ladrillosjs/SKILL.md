@@ -6,10 +6,9 @@ license: MIT
 
 # LadrillosJS
 
-LadrillosJS is a web component framework whose components use HTML templates
-with optional scripts and styles, either inline or in separate files. It is not
-React, Vue, or Svelte: use the project's existing LadrillosJS patterns rather
-than inventing JSX, hooks, or another framework's directives.
+LadrillosJS uses native custom elements and HTML templates with optional
+scripts and styles. Preserve zero-build workflows and avoid adding runtime
+dependencies unless the application requires them.
 
 ## Workflow
 
@@ -103,13 +102,25 @@ refs, or event-bus helpers. For details and CSP script-root restrictions, see
 
 ## WebMCP
 
-WebMCP exposes page functions to browser agents, separately from coding-agent
-skills. It is experimental; expose only functions the developer intends agents
-to call, and preserve ordinary behavior when the browser API is unavailable.
-Read [WebMCP tools](references/23-webmcp.md) before implementing: it describes
-the JSDoc syntax, automatic registration, parameter validation, lifecycle,
-scanner limits, and authorization and confirmation requirements. Do not
-generate a manual registration bridge for supported LadrillosJS tools.
+Read [WebMCP tools](references/23-webmcp.md) before implementing. This
+experimental feature is in the 2.3.0-beta.1 source. Verify support in the
+app's actual build. For production CDN URLs, pin the reviewed version and
+keep its shared chunks available. Expose only actions the developer wants
+agents to call.
+
+- Use a documented top-level function in a processed component script.
+  Preserve the JSDoc, include `@webmcp` and matching `@param` tags, and let
+  LadrillosJS handle registration and cleanup. Mark writes with
+  `@webmcpWrite`. Reserve `@webmcpReadOnly` for side-effect-free queries.
+  Add `@webmcpUntrustedContent` for results containing user or external
+  text, as in the [todo component](references/webmcp-todo.md).
+- Validate ranges, sizes, object fields and ownership. Treat agent input as
+  untrusted data. Enforce authorization on the server and require user
+  confirmation in trusted UI for sensitive changes. Hints grant no access.
+  Return minimal JSON and keep secrets out of results and errors.
+- Prefer one parent tool with a stable item ID over one tool per list row.
+  Check the UI with WebMCP disabled, then test discovery, valid and invalid
+  calls, and disconnect cleanup. Discover suffixed names at runtime.
 
 ## Public API map
 
@@ -173,6 +184,8 @@ scripts, handlers, or markup from it.
 The default runtime compiles component code in the browser and requires
 `'unsafe-eval'` when a restrictive script CSP is applied. Do not silently
 weaken an existing policy. For an eval-free Vite build, follow the
-[CSP guide](references/22-csp-and-security.md):
-use the Vite plugin and `ladrillosjs/csp` as described there, preserving the
-project's existing setup.
+[CSP guide](references/22-csp-and-security.md). Use `ladrillosjs/csp`
+consistently, literal registration paths, and the Vite plugin with
+`strict: true`. Enable `dev: true` when testing under CSP during development.
+Keep `componentScriptRoots` limited to reviewed source directories. Trusted
+Types policies do not make untrusted components safe.

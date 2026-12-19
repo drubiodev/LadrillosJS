@@ -834,8 +834,9 @@ conventions:
   review and testing.
 - **Optional tools for browser agents:** Add `@webmcp` to an intended component
   function to expose it as a structured tool, without writing a separate
-  registration bridge. WebMCP is experimental and browser-dependent; normal
-  component behavior still works where it is unavailable. See the
+  registration bridge. Check that your installed build supports the experimental
+  feature included in the 2.3.0-beta.1 source. Components still work in
+  browsers without WebMCP. See the
   [WebMCP guide](docs/23-webmcp.md) for supported syntax, authorization, and
   confirmation guidance.
 
@@ -873,9 +874,9 @@ agents can also load it automatically when relevant.
 
 Installing the npm package alone does not install the skill. The skill is
 maintained for v2; its bundled documentation is a snapshot and may differ from
-your installed framework version. Contributors should update the copies in
-`skills/ladrillosjs/references/` when changing the corresponding files in
-`docs/` or the Vite plugin README.
+your installed framework version. After editing the guides, Vite plugin README, or
+WebMCP todo component, run `npm run sync:skill` and review the changes in
+`skills/ladrillosjs/references/`. The build checks for stale copies.
 
 ---
 

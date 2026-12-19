@@ -14,8 +14,8 @@ type Tool = {
   name: string;
   description: string;
   inputSchema: { properties: Record<string, unknown>; required: string[] };
-  annotations?: { readOnlyHint: boolean };
-  execute: (input: unknown) => Promise<unknown>;
+  annotations?: { readOnlyHint?: boolean; untrustedContentHint?: boolean };
+  execute: (input: unknown, options?: { signal: AbortSignal }) => Promise<unknown>;
 };
 
 let nextTag = 0;
@@ -60,6 +60,7 @@ afterEach(() =>
 {
   for (const element of mounted.splice(0)) element.remove();
   Reflect.deleteProperty(document, "modelContext");
+  Reflect.deleteProperty(window, "toolManager");
   setCodegenBackend(runtimeBackend);
   clearArtifacts();
   setErrorHandler(null);
@@ -90,10 +91,11 @@ describe("WebMCP todo sample", () =>
     const complete = toolNamed(tools, "complete_todo");
 
     expect(add.inputSchema.required).toEqual(["text"]);
-    expect(add.inputSchema.properties.text).toEqual({ type: "string", description: "The task to add." });
-    expect(list.annotations).toEqual({ readOnlyHint: true });
-    expect(add.annotations).toEqual({ readOnlyHint: false });
-    expect(complete.annotations).toEqual({ readOnlyHint: false });
+    expect(add.inputSchema.properties.text).toMatchObject({ type: "string", description: expect.stringContaining("200") });
+    expect(complete.inputSchema.properties.id).toMatchObject({ type: "integer" });
+    expect(list.annotations).toEqual({ readOnlyHint: true, untrustedContentHint: true });
+    expect(add.annotations).toEqual({ readOnlyHint: false, untrustedContentHint: true });
+    expect(complete.annotations).toEqual({ readOnlyHint: false, untrustedContentHint: true });
     expect(toolNamed(tools, "say_hi").annotations).toEqual({ readOnlyHint: false });
     expect(await add.execute({ text: "Buy milk" })).toEqual({ id: 1, text: "Buy milk", completed: false });
     expect(await list.execute({})).toEqual([{ id: 1, text: "Buy milk", completed: false }]);
@@ -101,6 +103,8 @@ describe("WebMCP todo sample", () =>
     expect(await complete.execute({ id: 1 })).toEqual({ id: 1, text: "Buy milk", completed: true });
     await vi.waitFor(() => expect(element.shadowRoot?.textContent).toContain("Done: Buy milk"));
     await expect(add.execute({ text: "  " })).rejects.toThrow("non-empty string");
+    await expect(add.execute({ text: "x".repeat(201) })).rejects.toThrow("200 characters");
+    await expect(complete.execute({ id: 1.5 })).rejects.toThrow("Invalid or missing parameter");
     await expect(add.execute({ text: 42 })).rejects.toThrow("Invalid or missing parameter");
     await expect(add.execute({ text: "x", unexpected: true })).rejects.toThrow("Unexpected parameter");
     await expect(complete.execute({ id: 99 })).rejects.toThrow("not found");
@@ -118,6 +122,8 @@ describe("WebMCP todo sample", () =>
     await vi.waitFor(() => expect(tools.size).toBe(8));
     const addTools = [...tools.values()].filter((tool) => tool.name.startsWith("add_todo__"));
     expect(new Set(addTools.map((tool) => tool.name)).size).toBe(2);
+    expect(addTools[0].inputSchema).toBe(addTools[1].inputSchema);
+    expect(Object.isFrozen(addTools[0].inputSchema.properties.text)).toBe(true);
     await addTools[0].execute({ text: "First" });
     expect(first.shadowRoot?.textContent).toContain("First");
     expect(second.shadowRoot?.textContent).not.toContain("First");
@@ -136,6 +142,54 @@ describe("WebMCP todo sample", () =>
     const component = await parseComponent(source, `webmcp-unavailable-${++nextTag}`);
     const element = await mount(component);
     expect(element.shadowRoot?.textContent).toContain("My todos");
+  });
+
+  it("prefers the draft tool manager and skips calls cancelled before execution", async () =>
+  {
+    const { context } = installModelContext();
+    const manager = {
+      registerTool: vi.fn(async (_tool: {
+        naturalLanguageProperties: Omit<Tool, "name" | "execute"> & { outputSchema: object };
+        execute: Tool["execute"];
+      }, _options: { signal: AbortSignal }) => {}),
+      waitForToolsUntil: vi.fn(),
+    };
+    Object.defineProperty(window, "toolManager", { configurable: true, value: manager });
+    const source = readFileSync("samples/webmcp-todo/todo-app.html", "utf8");
+    const element = await mount(await parseComponent(source, `webmcp-manager-${++nextTag}`));
+    expect(manager.waitForToolsUntil).toHaveBeenCalledOnce();
+    await manager.waitForToolsUntil.mock.calls[0][0];
+    expect(context.registerTool).not.toHaveBeenCalled();
+    expect(manager.registerTool).toHaveBeenCalledTimes(4);
+    const [add, { signal }] = manager.registerTool.mock.calls[0];
+    expect(add.naturalLanguageProperties).toMatchObject({
+      description: expect.stringContaining("Adds a todo"),
+      inputSchema: { required: ["text"], additionalProperties: false },
+      outputSchema: {},
+      annotations: { readOnlyHint: false, untrustedContentHint: true },
+    });
+    const cancellation = new AbortController();
+    cancellation.abort(new Error("Cancelled"));
+    await expect(add.execute({ text: "Cancelled" }, { signal: cancellation.signal })).rejects.toThrow("Cancelled");
+    expect(await add.execute({ text: "First" })).toMatchObject({ id: 1 });
+    element.remove();
+    expect(signal.aborted).toBe(true);
+  });
+
+  it("only probes WebMCP for opted-in components and tolerates restricted access", async () =>
+  {
+    const get = vi.fn(() => { throw new Error("Restricted"); });
+    Object.defineProperty(document, "modelContext", { configurable: true, get });
+    const onError = vi.fn();
+    setErrorHandler(onError);
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await mount(await parseComponent("<p>Plain</p>", `webmcp-plain-${++nextTag}`));
+    expect(get).not.toHaveBeenCalled();
+    const source = readFileSync("samples/webmcp-todo/todo-app.html", "utf8");
+    const element = await mount(await parseComponent(source, `webmcp-restricted-${++nextTag}`));
+    expect(element.shadowRoot?.textContent).toContain("My todos");
+    expect(get).toHaveBeenCalledOnce();
+    expect(onError).toHaveBeenCalledOnce();
   });
 
   it("supports annotated module-script functions", async () =>
@@ -200,12 +254,33 @@ describe("WebMCP JSDoc extraction", () =>
       "@webmcpWrite\n * @webmcpWrite",
       "@webmcpReadOnly false",
       "@webmcpWrite true",
+      "@webmcpReadonly",
+      "@webmcpReadOnly\n * @webmcpWrites",
+      "@webmcpUntrustedContent false",
+      "@webmcpUntrustedContent\n * @webmcpUntrustedContent",
     ])
     {
       const source = `/**\n * Test.\n * @webmcp test\n * ${tags}\n */\nfunction test() {}`;
       const report = vi.fn();
       expect(extractWebMCPTools([{ content: source, type: null }], report)).toEqual([]);
       expect(report).toHaveBeenCalledOnce();
+    }
+  });
+
+  it("ignores documentation on named function expressions", () =>
+  {
+    const example = "/**\n * Example.\n * @webmcp example\n */\nfunction example() {}";
+    for (const content of [
+      `run(${example});`,
+      `const array = [${example}];`,
+      `const callback = ${example};`,
+      `const fallback = value || ${example};`,
+      `const wrapped = () => ${example};`,
+    ])
+    {
+      const report = vi.fn();
+      expect(extractWebMCPTools([{ content, type: null }], report)).toEqual([]);
+      expect(report).not.toHaveBeenCalled();
     }
   });
 
