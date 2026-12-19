@@ -58,6 +58,7 @@ export type BindingDescriptor = {
     functionArgs?: string[]; // Variables passed as arguments to functions
   }>;
   original: string; // The original template text (e.g., "Hello: {name}")
+  statics?: string[]; // Literal segments between bindings, cached on first render
   isAttribute?: boolean; // True if this is an attribute binding
   attributeName?: string; // The attribute name if isAttribute is true
 };

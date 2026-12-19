@@ -575,6 +575,13 @@ export function createWebComponentClass(
     {
       if (!this._directives || !this._evaluator) return;
 
+      // Simple text/attribute bindings are already updated synchronously.
+      const { loops, conditionals, showElements, twoWayBindings } = this._directives;
+      if (!loops.length && !conditionals.length && !showElements.length && !twoWayBindings.length)
+      {
+        return;
+      }
+
       // Schedule the update to batch multiple state changes
       scheduleComponentUpdate(this._componentId, () =>
       {

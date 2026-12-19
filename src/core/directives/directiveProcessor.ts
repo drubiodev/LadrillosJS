@@ -49,6 +49,7 @@ import
   extractVariableNames,
 } from "../js/scriptParser";
 import { createEventBusHelpers } from "../events/eventBus";
+import { snapshotLoopItems } from "../js/reactivity";
 import { compileHandler } from "../js/compiler";
 import
 {
@@ -756,36 +757,26 @@ function renderLoop(
   scope?: Record<string, unknown>,
 ): void
 {
-  ((globalThis as any).__P__ ??= []).push({
-    arr: loop.arrayName, scope: scope ? Object.keys(scope) : null,
-    scopeNames: loop.scopeNames, nested: loop.hasNestedLoops,
-  });
   // Get the array to iterate over
   const arrayValue = evaluateExpression(
     loop.arrayName,
     scope ? { ...state, ...scope } : state,
   );
 
-  if (!arrayValue || !isIterable(arrayValue))
-  {
-    // Clear all if array is empty/invalid
-    for (const el of loop.renderedElements)
-    {
-      el.remove();
-    }
-    loop.renderedElements = [];
-    loop.previousItems = [];
-    return;
-  }
-
-  const newItems = Array.from(arrayValue as Iterable<unknown>);
-  const oldItems = loop.previousItems || [];
+  const newItems = arrayValue && isIterable(arrayValue)
+    ? snapshotLoopItems(arrayValue as Iterable<unknown>)
+    : [];
+  const oldItems = loop.previousItems ?? [];
   const oldElements = loop.renderedElements;
 
-  // Initialize key getter if not already done (cached for performance)
-  if (!loop.keyGetter)
+  // Empty loops need no key lookup, evaluator, or handler setup. Remove
+  // only this loop's own nodes, preserving siblings and the placeholder.
+  if (newItems.length === 0)
   {
-    loop.keyGetter = createKeyGetter(loop.keyAttribute, loop.itemName);
+    for (const el of oldElements) el.remove();
+    loop.renderedElements = [];
+    loop.previousItems = newItems;
+    return;
   }
 
   // One reusable context for ALL evaluation this pass — creates and updates
@@ -831,9 +822,7 @@ function renderLoop(
   // most once per pass, and only if a handler attribute is actually seen.
   // Enclosing loop variables are declared alongside this loop's own, so a
   // handler in a nested row can read the outer row's item.
-  const rowVarNames = loop.indexName
-    ? [loop.itemName, loop.indexName]
-    : [loop.itemName];
+  const rowVarNames = volatileKeys;
   const scopedVarNames = loop.scopeNames?.length
     ? [...loop.scopeNames, ...rowVarNames]
     : rowVarNames;
@@ -886,6 +875,7 @@ function renderLoop(
       | undefined;
     if (rowCtx)
     {
+      if (scope) Object.assign(rowCtx, scope);
       rowCtx[loop.itemName] = item;
       if (loop.indexName) rowCtx[loop.indexName] = index;
     }
@@ -894,12 +884,19 @@ function renderLoop(
   // Precompiled row-instantiation plan for this template (null when the
   // template needs the generic walk — nested <if>/<for>).
   const plan = getCreationPlan(loop);
+  const needsContext = !plan || plan.binds.length > 0 ||
+    plan.handlers.length > 0 || plan.delegated !== null;
 
   // Helper to create a new element for an item
   const createElement = (item: unknown, index: number): Element =>
   {
     const clone = loop.template.cloneNode(true) as Element;
     setRow(item, index);
+    if (plan && !needsContext)
+    {
+      applyPlanBindings(clone, plan, evalOne, true);
+      return clone;
+    }
     // Small per-row context for event handlers: item/index own-properties
     // over a pass-shared prototype carrying state functions and markers.
     const rowCtx: Record<string, unknown> = Object.create(getSetup().proto);
@@ -921,7 +918,6 @@ function renderLoop(
     if (plan)
     {
       applyCreationPlan(clone, plan, evalOne, rowCtx, getSetup, loop);
-      renderNested(clone, item, index);
       return clone;
     }
     // Resolve any <if>/<else-if>/<else> chains nested inside the loop
@@ -948,171 +944,118 @@ function renderLoop(
     return clone;
   };
 
-  // Build the reconciled element list. `source[i]` is the previous index of
-  // the element now at position i, or -1 for a freshly created one — this
-  // drives the shared LIS-based move minimization below.
-  const newElements: Element[] = new Array(newItems.length);
-  const source: number[] = new Array(newItems.length);
+  // Most updates have a common prefix and suffix. Only the unmatched
+  // middle needs a key map, and only an actual reorder needs an LIS.
+  const count = newItems.length;
+  const oldCount = oldItems.length;
+  const common = Math.min(count, oldCount);
+  let start = common;
+  let end = count;
+  let oldEnd = oldCount;
+  let source: number[] | undefined;
+  let stable: Set<number> | undefined;
 
-  // Fast path: pairwise-identical items mean no structural change — some
-  // OTHER state the loop's bindings reference changed (e.g. a selection
-  // flag). Refresh bindings in place and skip key maps, diffing, and
-  // placement entirely.
-  if (
-    newItems.length === oldItems.length &&
-    oldElements.length === newItems.length
-  )
+  const keyOf = loop.keyAttribute && common > 0
+    ? (loop.keyGetter ??= createKeyGetter(loop.keyAttribute, loop.itemName))
+    : undefined;
+  if (keyOf)
   {
-    let identical = true;
-    for (let i = 0; i < newItems.length; i++)
+    const matches = (i: number, j: number): boolean =>
+      newItems[i] === oldItems[j] || keyOf(newItems[i], i) === keyOf(oldItems[j], j);
+
+    start = 0;
+    while (start < common && matches(start, start)) start++;
+    while (end > start && oldEnd > start && matches(end - 1, oldEnd - 1))
     {
-      if (newItems[i] !== oldItems[i])
-      {
-        identical = false;
-        break;
-      }
-    }
-    if (identical)
-    {
-      for (let i = 0; i < newItems.length; i++)
-      {
-        setRow(newItems[i], i);
-        refreshRowCtx(oldElements[i], newItems[i], i);
-        updateElementBindings(
-          oldElements[i],
-          updateContext,
-          evaluateExpression,
-          evalOne,
-          getSetup,
-        );
-        renderNested(oldElements[i], newItems[i], i);
-      }
-      loop.previousItems = newItems;
-      return;
+      end--;
+      oldEnd--;
     }
   }
 
-  if (loop.keyAttribute)
+  if (keyOf && start < oldEnd && start < end)
   {
-    // Keyed reconciliation - match elements by key for optimal reuse.
-    const keyToElement = new Map<unknown, Element>();
-    const keyToOldIndex = new Map<unknown, number>();
-    for (let i = 0; i < oldItems.length; i++)
+    const remaining = new Map<unknown, number>();
+    for (let i = start; i < oldEnd; i++)
     {
-      const key = loop.keyGetter(oldItems[i], i);
-      keyToOldIndex.set(key, i);
-      if (oldElements[i]) keyToElement.set(key, oldElements[i]);
+      const key = keyOf(oldItems[i], i);
+      // Duplicate keys cannot identify a unique row. Keep the last match
+      // and remove the displaced node so it cannot leak into the next pass.
+      const duplicate = remaining.get(key);
+      if (duplicate !== undefined) oldElements[duplicate].remove();
+      remaining.set(key, i);
     }
 
-    // Remove elements whose key disappeared. A key-set difference is all
-    // that's needed here — the LIS-based placement below handles moves, so
-    // running the full diff (which computes move operations nobody reads)
-    // would be O(n²) wasted work per flush.
-    const newKeys = new Set<unknown>();
-    for (let i = 0; i < newItems.length; i++)
+    source = new Array(end - start);
+    let last = -1;
+    let moved = false;
+    for (let i = start; i < end; i++)
     {
-      newKeys.add(loop.keyGetter(newItems[i], i));
+      const key = keyOf(newItems[i], i);
+      const index = remaining.get(key);
+      source[i - start] = index ?? -1;
+      if (index === undefined) continue;
+      remaining.delete(key);
+      if (index < last) moved = true;
+      last = index;
     }
-    for (const [key, el] of keyToElement)
-    {
-      if (!newKeys.has(key))
-      {
-        el.remove();
-        keyToElement.delete(key);
-      }
-    }
-
-    for (let i = 0; i < newItems.length; i++)
-    {
-      const item = newItems[i];
-      const key = loop.keyGetter(item, i);
-      const existingEl = keyToElement.get(key);
-      if (existingEl)
-      {
-        // Reuse existing element - update bindings against the shared context.
-        setRow(item, i);
-        refreshRowCtx(existingEl, item, i);
-        updateElementBindings(
-          existingEl,
-          updateContext,
-          evaluateExpression,
-          evalOne,
-          getSetup,
-        );
-        renderNested(existingEl, item, i);
-        newElements[i] = existingEl;
-        source[i] = keyToOldIndex.get(key) ?? -1;
-      } else
-      {
-        newElements[i] = createElement(item, i);
-        source[i] = -1;
-      }
-    }
+    for (const index of remaining.values()) oldElements[index].remove();
+    if (moved) stable = getStableIndices(source);
   } else
   {
-    // Non-keyed reconciliation - reuse elements by position (index identity).
-    const reuseCount = Math.min(oldItems.length, newItems.length);
-    for (let i = 0; i < newItems.length; i++)
-    {
-      if (i < reuseCount)
-      {
-        setRow(newItems[i], i);
-        refreshRowCtx(oldElements[i], newItems[i], i);
-        updateElementBindings(
-          oldElements[i],
-          updateContext,
-          evaluateExpression,
-          evalOne,
-          getSetup,
-        );
-        renderNested(oldElements[i], newItems[i], i);
-        newElements[i] = oldElements[i];
-        source[i] = i;
-      } else
-      {
-        newElements[i] = createElement(newItems[i], i);
-        source[i] = -1;
-      }
-    }
-    // Remove trailing elements that no longer have a matching item.
-    for (let i = reuseCount; i < oldElements.length; i++)
-    {
-      oldElements[i]?.remove();
-    }
+    for (let i = start; i < oldEnd; i++) oldElements[i].remove();
   }
 
-  // Place elements in target order, moving only those that are not part of the
-  // longest stable (increasing) run of reused elements. Elements already in
-  // correct relative order stay put, so an in-order content update or a plain
-  // append performs the minimum number of DOM moves.
-  const stable = getStableIndices(source);
-  const parent = loop.placeholder.parentNode;
-  if (parent)
+  // A matching key means reuse the node, never skip evaluation. Items
+  // can be mutated in place and expressions can read other component state.
+  const elements = start === count && count === oldCount
+    ? oldElements
+    : new Array<Element>(count);
+  for (let i = 0; i < count; i++)
   {
-    let prev: Node = loop.placeholder;
-    for (let i = 0; i < newElements.length; i++)
+    const previous = i < start ? i
+      : i >= end ? oldEnd + i - end
+      : source ? source[i - start] : -1;
+    const item = newItems[i];
+    if (previous < 0)
     {
-      const el = newElements[i];
-      if (stable.has(i))
-      {
-        // Reused element already in correct relative position — leave it.
-        prev = el;
-      } else
-      {
-        // New or out-of-order element: move it directly after its predecessor.
-        if (prev.nextSibling !== el)
-        {
-          parent.insertBefore(el, prev.nextSibling);
-        }
-        prev = el;
-      }
+      elements[i] = createElement(item, i);
+      continue;
     }
+    const el = oldElements[previous];
+    setRow(item, i);
+    if (needsContext && (scope || previous !== i || item !== oldItems[previous]))
+    {
+      refreshRowCtx(el, item, i);
+    }
+    if (plan)
+    {
+      applyPlanBindings(el, plan, evalOne, false);
+    } else
+    {
+      updateElementBindings(el, updateContext, evaluateExpression, evalOne, getSetup);
+      if (loop.hasNestedLoops) renderNested(el, item, i);
+    }
+    elements[i] = el;
   }
 
-  loop.renderedElements = newElements;
-
-  // Store current items for next diff
-  loop.previousItems = [...newItems];
+  const parent = loop.placeholder.parentNode;
+  if (parent && start < end)
+  {
+    let prev: Node = start ? elements[start - 1] : loop.placeholder;
+    for (let i = start; i < end; i++)
+    {
+      const el = elements[i];
+      const offset = i - start;
+      if (!source || source[offset] < 0 || (stable && !stable.has(offset)))
+      {
+        const next = prev.nextSibling;
+        if (next !== el) parent.insertBefore(el, next);
+      }
+      prev = el;
+    }
+  }
+  loop.renderedElements = elements;
+  loop.previousItems = newItems;
 }
 
 /**
@@ -1144,6 +1087,7 @@ function createBaseLoopContext(
  * closure allocation) per binding per update with a plain concat loop.
  */
 type ParsedBinding = {
+  template: string;
   statics: string[];
   exprs: string[];
   /**
@@ -1206,19 +1150,58 @@ function parseBindingTemplate(template: string): ParsedBinding
   }
   statics.push(template.slice(last));
 
-  parsed = { statics, exprs };
+  parsed = { template, statics, exprs };
   parsedTemplateCache.set(template, parsed);
   return parsed;
 }
 
-function renderBindingTemplate(parsed: ParsedBinding): string
+function writeLoopText(
+  node: Text,
+  parsed: ParsedBinding,
+  evalOne: BoundEvaluator,
+  creating: boolean,
+): void
 {
-  let template = parsed.statics[0];
-  for (let i = 0; i < parsed.exprs.length; i++)
+  const { statics, exprs } = parsed;
+  const fns = evalOne.invoke && evalOne.sig !== undefined
+    ? compiledFnsFor(parsed, evalOne) : null;
+  let next = statics[0];
+  for (let i = 0; i < exprs.length; i++)
   {
-    template += `{${parsed.exprs[i]}}${parsed.statics[i + 1]}`;
+    const fn = fns?.[i];
+    const value = fn ? evalOne.invoke!(fn, exprs[i]) : evalOne(exprs[i]);
+    next += String(value ?? "") + statics[i + 1];
   }
-  return template;
+  if (creating || node.data !== next) node.data = next;
+}
+
+function writeLoopAttribute(
+  el: Element,
+  name: string,
+  parsed: ParsedBinding,
+  evalOne: BoundEvaluator,
+  creating: boolean,
+): void
+{
+  const { statics, exprs } = parsed;
+  const fns = evalOne.invoke && evalOne.sig !== undefined
+    ? compiledFnsFor(parsed, evalOne) : null;
+  // Only the style policy needs individual interpolation values.
+  const values: unknown[] | undefined = name.toLowerCase() === "style" ? [] : undefined;
+  let next = statics[0];
+  for (let i = 0; i < exprs.length; i++)
+  {
+    const fn = fns?.[i];
+    const value = fn ? evalOne.invoke!(fn, exprs[i]) : evalOne(exprs[i]);
+    values?.push(value);
+    next += (value !== null && typeof value === "object"
+      ? JSON.stringify(value)
+      : String(value ?? "")) + statics[i + 1];
+  }
+  if (creating || el.getAttribute(name) !== next)
+  {
+    setBoundAttribute(el, name, next, values ? { template: parsed.template, values } : undefined);
+  }
 }
 
 /**
@@ -1413,8 +1396,6 @@ type PlanAttrEntry = { path: number[]; name: string; parsed: ParsedBinding };
 type PlanBindEntry = { path: number[]; expr: string };
 type PlanHandlerEntry = {
   path: number[];
-  /** Attribute to strip from the clone. */
-  attrName: string;
   /** DOM event name to listen for. */
   eventName: string;
   /** Handler source with {expr} bindings already rewritten. */
@@ -1681,7 +1662,7 @@ function buildCreationPlan(loop: LoopDescriptor): LoopCreationPlan | null
   // Conditionals change the subtree per row, and nested <for> subtrees rely
   // on the generic walk's semantics — fall back for both.
   if (loop.hasConditionals) return null;
-  if (loop.template.querySelector(FOR_TAG) !== null) return null;
+  if (loop.hasNestedLoops ?? loop.template.querySelector(FOR_TAG) !== null) return null;
 
   const texts: PlanTextEntry[] = [];
   const attrs: PlanAttrEntry[] = [];
@@ -1693,19 +1674,20 @@ function buildCreationPlan(loop: LoopDescriptor): LoopCreationPlan | null
   {
     if (node.nodeType === Node.ELEMENT_NODE)
     {
-      const list = (node as Element).attributes;
-      for (let i = 0; i < list.length; i++)
+      // Strip listeners from the detached template once, before cloning.
+      // Snapshot the live list so removing one attribute cannot skip another.
+      const el = node as Element;
+      for (const attr of Array.from(el.attributes))
       {
-        const attr = list[i];
         if (EVENT_ATTRIBUTE_SET.has(attr.name))
         {
           handlers.push({
             path: path.slice(),
-            attrName: attr.name,
             eventName: attr.name.slice(2),
             code: bindHandlerExpressions(attr.value),
             directive: null,
           });
+          el.removeAttribute(attr.name);
         } else if (isEventDirective(attr.name))
         {
           const parsedDirective = parseEventDirective(attr.name);
@@ -1713,12 +1695,12 @@ function buildCreationPlan(loop: LoopDescriptor): LoopCreationPlan | null
           {
             handlers.push({
               path: path.slice(),
-              attrName: attr.name,
               eventName: parsedDirective.eventName,
               code: bindHandlerExpressions(attr.value),
               directive: parsedDirective,
               options: getListenerOptions(parsedDirective.eventModifiers),
             });
+            el.removeAttribute(attr.name);
           }
         } else if (attr.name === BIND_DIRECTIVE)
         {
@@ -1788,11 +1770,61 @@ function buildCreationPlan(loop: LoopDescriptor): LoopCreationPlan | null
   return { texts, attrs, binds, handlers: direct, delegated, delegatedEvents };
 }
 
-/**
- * Instantiates one row from a fresh clone using the precomputed plan:
- * evaluates each bound text/attribute in place, attaches handlers, and
- * seeds the element's binding cache exactly as the generic walk would.
- */
+// Small child offsets are common. Walking siblings avoids materializing
+// live NodeLists on every level of every clone. Bound the walk for wide rows.
+function resolvePlanNode(root: Node, path: number[]): Node
+{
+  let node = root;
+  for (const index of path)
+  {
+    if (index > 6)
+    {
+      node = node.childNodes[index];
+      continue;
+    }
+    node = node.firstChild!;
+    for (let i = 0; i < index; i++) node = node.nextSibling!;
+  }
+  return node;
+}
+
+// A planned row has fixed structure. Store only the actual nodes in plan
+// order (text, attributes, then inputs). The template owns all metadata.
+// Conditional rows keep the generic, rebuildable binding cache instead.
+const PLAN_TARGETS = "__ladrillosPlanTargets";
+
+function applyPlanBindings(
+  row: Element & { [PLAN_TARGETS]?: Node[] },
+  plan: LoopCreationPlan,
+  evalOne: BoundEvaluator,
+  creating: boolean,
+): Node[]
+{
+  const targets = row[PLAN_TARGETS] ??= new Array<Node>(
+    plan.texts.length + plan.attrs.length + plan.binds.length,
+  );
+  let slot = 0;
+  for (const { path, parsed } of plan.texts)
+  {
+    if (creating) targets[slot] = resolvePlanNode(row, path);
+    writeLoopText(targets[slot++] as Text, parsed, evalOne, creating);
+  }
+  for (const { path, name, parsed } of plan.attrs)
+  {
+    if (creating) targets[slot] = resolvePlanNode(row, path);
+    writeLoopAttribute(targets[slot++] as Element, name, parsed, evalOne, creating);
+  }
+  if (!creating)
+  {
+    for (; slot < targets.length; slot++)
+    {
+      const bind = (targets[slot] as any)[LOOP_BIND_META] as LoopBindEntry | undefined;
+      if (bind) setElementValue(bind.element, evalOne(bind.expr), bind.isContentEditable);
+    }
+  }
+  return targets;
+}
+
 function applyCreationPlan(
   clone: Element,
   plan: LoopCreationPlan,
@@ -1802,77 +1834,19 @@ function applyCreationPlan(
   loop: LoopDescriptor,
 ): void
 {
-  const canInvoke = evalOne.invoke !== undefined && evalOne.sig !== undefined;
-
-  const resolve = (path: number[]): Node =>
-  {
-    let node: Node = clone;
-    for (let i = 0; i < path.length; i++)
-    {
-      node = node.childNodes[path[i]];
-    }
-    return node;
-  };
-
-  const cacheTexts: LoopBindingCache["texts"] = new Array(plan.texts.length);
-  for (let t = 0; t < plan.texts.length; t++)
-  {
-    const { path, parsed } = plan.texts[t];
-    const node = resolve(path) as Text;
-    (node as any).__originalTemplate = node.textContent;
-    const { statics, exprs } = parsed;
-    const fns = canInvoke ? compiledFnsFor(parsed, evalOne) : null;
-    let next = statics[0];
-    for (let j = 0; j < exprs.length; j++)
-    {
-      const fn = fns !== null ? fns[j] : null;
-      const result =
-        fn !== null ? evalOne.invoke!(fn, exprs[j]) : evalOne(exprs[j]);
-      next += String(result ?? "") + statics[j + 1];
-    }
-    node.textContent = next;
-    cacheTexts[t] = { node, parsed };
-  }
-
-  const cacheAttrs: LoopBindingCache["attrs"] = new Array(plan.attrs.length);
-  for (let a = 0; a < plan.attrs.length; a++)
-  {
-    const { path, name, parsed } = plan.attrs[a];
-    const el = resolve(path) as Element;
-    const { statics, exprs } = parsed;
-    const fns = canInvoke ? compiledFnsFor(parsed, evalOne) : null;
-    let next = statics[0];
-    const values: unknown[] = [];
-    for (let j = 0; j < exprs.length; j++)
-    {
-      const fn = fns !== null ? fns[j] : null;
-      const result =
-        fn !== null ? evalOne.invoke!(fn, exprs[j]) : evalOne(exprs[j]);
-      values.push(result);
-      next +=
-        (result !== null && typeof result === "object"
-          ? JSON.stringify(result)
-          : String(result ?? "")) + statics[j + 1];
-    }
-    cacheAttrs[a] = rememberBoundAttribute(el, name, parsed);
-    setBoundAttribute(el, name, next, {
-      template: renderBindingTemplate(parsed),
-      values,
-    });
-  }
-
+  const targets = applyPlanBindings(clone, plan, evalOne, true);
   // After the attributes: a bound radio/select reads its own interpolated
   // value to decide whether the row's value selects it.
-  const cacheBinds: LoopBindEntry[] = [];
   if (plan.binds.length > 0)
   {
     const setup = getSetup();
+    let slot = plan.texts.length + plan.attrs.length;
     for (const b of plan.binds)
     {
-      const el = resolve(b.path) as Element;
+      const el = resolvePlanNode(clone, b.path) as Element;
+      targets[slot++] = el;
       el.removeAttribute(BIND_DIRECTIVE);
-      const entry = setupLoopBind(el, b.expr, rowCtx, setup, evalOne);
-      if (entry) cacheBinds.push(entry);
+      setupLoopBind(el, b.expr, rowCtx, setup, evalOne);
     }
   }
 
@@ -1881,8 +1855,7 @@ function applyCreationPlan(
     const setup = getSetup();
     for (const h of plan.handlers)
     {
-      const el = resolve(h.path) as Element;
-      el.removeAttribute(h.attrName);
+      const el = resolvePlanNode(clone, h.path) as Element;
       const base = createLoopEventHandler(h.code, rowCtx, setup);
       if (!base) continue;
       if (h.directive)
@@ -1905,23 +1878,12 @@ function applyCreationPlan(
       (clone as any)[LOOP_ROW_OWNER] = loop;
       for (const group of plan.delegated)
       {
-        const el = resolve(group.path) as Element;
-        for (const h of group.entries)
-        {
-          el.removeAttribute(h.attrName);
-        }
+        const el = resolvePlanNode(clone, group.path) as Element;
         (el as any)[DELEGATED_KEY] = group.stamp;
       }
       ensureDelegation(loop, setup, plan.delegatedEvents);
     }
   }
-
-  (clone as any)[BINDING_CACHE] = {
-    texts: cacheTexts,
-    attrs: cacheAttrs,
-    conds: [],
-    binds: cacheBinds,
-  };
 }
 
 /**
@@ -1975,53 +1937,13 @@ function updateElementBindings(
     (element as any)[BINDING_CACHE] = cache;
   }
 
-  // With a full BoundEvaluator, resolve each template's compiled Functions
-  // once and invoke them directly — no per-eval cache lookup or arg refill.
-  const canInvoke = evalOne.invoke !== undefined && evalOne.sig !== undefined;
-
-  const texts = cache.texts;
-  for (let i = 0; i < texts.length; i++)
+  for (const { node, parsed } of cache.texts)
   {
-    const { node, parsed } = texts[i];
-    const { statics, exprs } = parsed;
-    const fns = canInvoke ? compiledFnsFor(parsed, evalOne) : null;
-    let next = statics[0];
-    for (let j = 0; j < exprs.length; j++)
-    {
-      const fn = fns !== null ? fns[j] : null;
-      const result =
-        fn !== null ? evalOne.invoke!(fn, exprs[j]) : evalOne(exprs[j]);
-      next += String(result ?? "") + statics[j + 1];
-    }
-    if (node.textContent !== next) node.textContent = next;
+    writeLoopText(node, parsed, evalOne, false);
   }
-
-  const attrs = cache.attrs;
-  for (let i = 0; i < attrs.length; i++)
+  for (const { element, name, parsed } of cache.attrs)
   {
-    const { element: el, name, parsed } = attrs[i];
-    const { statics, exprs } = parsed;
-    const fns = canInvoke ? compiledFnsFor(parsed, evalOne) : null;
-    let next = statics[0];
-    const values: unknown[] = [];
-    for (let j = 0; j < exprs.length; j++)
-    {
-      const fn = fns !== null ? fns[j] : null;
-      const result =
-        fn !== null ? evalOne.invoke!(fn, exprs[j]) : evalOne(exprs[j]);
-      values.push(result);
-      next +=
-        (result !== null && typeof result === "object"
-          ? JSON.stringify(result)
-          : String(result ?? "")) + statics[j + 1];
-    }
-    if (el.getAttribute(name) !== next)
-    {
-      setBoundAttribute(el, name, next, {
-        template: renderBindingTemplate(parsed),
-        values,
-      });
-    }
+    writeLoopAttribute(element, name, parsed, evalOne, false);
   }
 
   const binds = cache.binds;
@@ -2320,20 +2242,6 @@ function processElementBindings(
     ((): LoopHandlerSetup =>
       (fallbackSetup ??= createLoopHandlerSetupFromContext(context)));
 
-  // With a full BoundEvaluator, resolve compiled Functions per template once
-  // (shared across every row of the loop) and invoke them directly.
-  const canInvoke = evalOne.invoke !== undefined && evalOne.sig !== undefined;
-
-  const evalSegment = (
-    fns: (Function | null)[] | null,
-    exprs: string[],
-    j: number,
-  ): unknown =>
-  {
-    const fn = fns !== null ? fns[j] : null;
-    return fn !== null ? evalOne.invoke!(fn, exprs[j]) : evalOne(exprs[j]);
-  };
-
   const processOne = (el: Element): void =>
   {
     // Process attributes - first replace bindings, then transform event handlers
@@ -2351,28 +2259,9 @@ function processElementBindings(
 
       if (attr.value.includes("{"))
       {
-        const template = attr.value;
-        const parsed = parseBindingTemplate(template);
-        const fns = canInvoke ? compiledFnsFor(parsed, evalOne) : null;
-        let next = parsed.statics[0];
-        const values: unknown[] = [];
-        for (let j = 0; j < parsed.exprs.length; j++)
-        {
-          const result = evalSegment(fns, parsed.exprs, j);
-          values.push(result);
-          // Serialize objects/arrays to JSON so child components can parse
-          // them. This allows email="{item}" to pass the actual object, not
-          // "[object Object]".
-          next +=
-            (result !== null && typeof result === "object"
-              ? JSON.stringify(result)
-              : String(result ?? "")) + parsed.statics[j + 1];
-        }
+        const parsed = parseBindingTemplate(attr.value);
         boundAttrs.push(rememberBoundAttribute(el, attr.name, parsed));
-        setBoundAttribute(el, attr.name, next, {
-          template,
-          values,
-        });
+        writeLoopAttribute(el, attr.name, parsed, evalOne, true);
       }
     }
 
@@ -2406,15 +2295,7 @@ function processElementBindings(
         // Store original template for keyed diffing reuse
         const parsed = parseBindingTemplate(textContent);
         (node as any).__originalTemplate = textContent;
-        const fns = canInvoke ? compiledFnsFor(parsed, evalOne) : null;
-        let next = parsed.statics[0];
-        for (let j = 0; j < parsed.exprs.length; j++)
-        {
-          next +=
-            String(evalSegment(fns, parsed.exprs, j) ?? "") +
-            parsed.statics[j + 1];
-        }
-        node.textContent = next;
+        writeLoopText(node as Text, parsed, evalOne, true);
         texts.push({ node: node as Text, parsed });
       }
     } else if (node.nodeType === Node.ELEMENT_NODE)
